@@ -54,6 +54,29 @@ void control_test() {
     reject([] { Cessna invalid(499); });
 }
 
+void terrain_test() {
+    Environment env;
+    env.terrain = [](double n, double e) {
+        return Ground{-6 + .08*n + .03*e, Vec{-.08,-.03,-1}.normalized()};
+    };
+    Cessna plane(1000, env);
+    check(plane.state().position.z() > 5 && plane.sensors().wheels_on_ground == 3, "downhill spawn");
+    check(plane.sensors().agl > .12 && plane.sensors().agl < .15, "gear clearance");
+    check(std::abs(plane.sensors().ground_msl - (env.altitude_m-6)) < 1e-8, "negative terrain offset");
+    for (int i=0; i<125; ++i) plane.advance({0,0,0,0,true});
+    check(plane.state().velocity.x() < -.1, "normal reaction should accelerate downhill");
+    check(plane.sensors().wheels_on_ground == 3, "lost slope contact");
+    env.terrain = [](double, double) { return Ground{0, Vec::Zero()}; };
+    reject([&] { Cessna invalid(500, env); });
+    env.terrain = [](double, double e) { return Ground{e > .5 ? 1. : 0.}; };
+    try { Cessna inside(500, env); }
+    catch (const std::runtime_error& e) {
+        check(std::string(e.what()).find("airframe hit") != std::string::npos, "wrong collision");
+        return;
+    }
+    throw std::runtime_error("missed wing impact above ground under the CG");
+}
+
 Vec flight(int hz) {
     Cessna plane(hz);
     for (int i=0; i<2500; ++i) plane.advance({});
@@ -75,6 +98,7 @@ Vec flight(int hz) {
 int main() try {
     air_test();
     control_test();
+    terrain_test();
     const Vec low = flight(250), mid = flight(500), high = flight(1000);
     check((low-high).norm() < .02 && (mid-high).norm() < .02, "substep convergence");
     return 0;

@@ -8,15 +8,16 @@
 #include <unistd.h>
 
 namespace xovium::view {
-constexpr std::uint64_t signature = 0x58564F5655450001ULL;
+constexpr std::uint64_t signature = 0x58564F5655450002ULL;
 struct Frame {
     std::uint64_t version;
     std::int64_t time_us;
     double origin_ned[3]; // visual model origin (not CG), m
     double frd_to_ned[4]; // w, x, y, z
     double roll, pitch, yaw, throttle, propeller_rad, airspeed_mps;
+    double agl_m;
 };
-static_assert(sizeof(Frame) == 120);
+static_assert(sizeof(Frame) == 128);
 
 // Local file-backed shared memory. A reader never blocks the physics thread.
 // The producer creates a fresh path for each session. A late viewer sees the latest pose.

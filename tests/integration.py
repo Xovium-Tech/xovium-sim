@@ -10,8 +10,8 @@ import tempfile
 import time
 
 binary = sys.argv[1]
-frame = struct.Struct("=Qq13d")
-assert frame.size == 120
+frame = struct.Struct("=Qq14d")
+assert frame.size == 128
 with tempfile.TemporaryDirectory() as tmp:
     here = Path(tmp)
     headless, visible, pose = [here / name for name in ('headless.csv', 'view.csv', 'pose.shm')]
@@ -37,11 +37,12 @@ with tempfile.TemporaryDirectory() as tmp:
                 process.kill()
     assert headless.read_bytes() == visible.read_bytes()
     signature, stamp, n, e, d, *rest = frame.unpack(pose.read_bytes())
-    assert signature == 0x58564F5655450001 and stamp == 8000000
+    assert signature == 0x58564F5655450002 and stamp == 8000000
     assert n > 80 and d < -15 and abs(sum(q*q for q in rest[:4])-1) < 1e-9
     with headless.open() as f:
         rows = list(csv.DictReader(f))
     assert len(rows) == 2001
+    assert abs(float(rows[-1]['agl_m']) - rest[-1]) < 1e-10
     for i, row in enumerate(rows):
         assert int(row['time_us']) == 4000*i and all(math.isfinite(float(x)) for x in row.values())
     for bad in (['--hz', '10'], ['--speed', 'nan'], ['--seconds', '-1'], ['--demo', '--px4'],

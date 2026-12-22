@@ -95,11 +95,18 @@ void AXoviumViewMode::BeginPlay()
     }
     FParse::Value(FCommandLine::Get(), TEXT("XoviumShot="), Screenshot);
     FParse::Value(FCommandLine::Get(), TEXT("XoviumShotAt="), ShotAt);
+    FParse::Value(FCommandLine::Get(), TEXT("XoviumTerrain="), TerrainDirectory);
     float ViewFPS = 60;
     FParse::Value(FCommandLine::Get(), TEXT("XoviumFPS="), ViewFPS);
     IConsoleManager::Get().FindConsoleVariable(TEXT("t.MaxFPS"))->Set(ViewFPS, ECVF_SetByCode);
     BuildAirfield();
     Camera = GetWorld()->SpawnActor<ACameraActor>();
+    if (LandscapeRoot)
+    {
+        auto& Settings = Camera->GetCameraComponent()->PostProcessSettings;
+        Settings.bOverride_AutoExposureBias = true;
+        Settings.AutoExposureBias = .15f;
+    }
     auto* Player = GetWorld()->GetFirstPlayerController();
     Player->bAutoManageActiveCameraTarget = false;
     Player->SetViewTarget(Camera);
@@ -150,6 +157,7 @@ void AXoviumViewMode::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
     if (!Camera) return;
+    if (LandscapeRoot) RefreshTerrain();
     auto* Player = GetWorld()->GetFirstPlayerController();
     const int32 OldIndex = CameraIndex;
     if (Player->WasInputKeyJustPressed(EKeys::One)) CameraIndex = 0;
@@ -164,11 +172,6 @@ void AXoviumViewMode::Tick(float DeltaSeconds)
         Frame = Sample;
         LastUpdate = Now;
         ApplyPose();
-        if (!Screenshot.IsEmpty() && Frame.time_us * 1.e-6 >= ShotAt)
-        {
-            FScreenshotRequest::RequestScreenshot(Screenshot, true, false);
-            Screenshot.Reset();
-        }
         if (LastLogged < 0 || Frame.time_us >= LastLogged + 1000000)
         {
             UE_LOG(LogTemp, Display, TEXT("XOVIUM_POSE time_us=%lld world_cm=%s frame=%llu"),
@@ -177,6 +180,12 @@ void AXoviumViewMode::Tick(float DeltaSeconds)
         }
     }
     else if (CameraIndex != OldIndex) ApplyPose();
+    if (!Screenshot.IsEmpty() && Frame.time_us * 1.e-6 >= ShotAt &&
+        (!LandscapeRoot || (!TerrainIndex.IsEmpty() && TerrainTiles.Num() == TerrainIndex.Num())))
+    {
+        FScreenshotRequest::RequestScreenshot(Screenshot, true, false);
+        Screenshot.Reset();
+    }
     bStale = !LastUpdate || Now - LastUpdate > 1.;
 }
 
@@ -199,6 +208,6 @@ void AXoviumHUD::DrawHUD()
     Item(18, Mode->bStale ? TEXT("WAITING") : TEXT("RC  CESSNA"),
         FString::Printf(TEXT("%02d:%02d"), int(F.time_us/60000000), int(F.time_us/1000000%60)));
     Item(141, TEXT("AIRSPEED"), FString::Printf(TEXT("%.1f m/s"), F.airspeed_mps));
-    Item(265, TEXT("HEIGHT"), FString::Printf(TEXT("%.1f m"), -F.origin_ned[2]));
+    Item(265, TEXT("AGL"), FString::Printf(TEXT("%.1f m"), F.agl_m));
     Item(371, TEXT("THROTTLE"), FString::Printf(TEXT("%.0f%%"), 100*F.throttle));
 }

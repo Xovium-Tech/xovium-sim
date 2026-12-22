@@ -1,5 +1,8 @@
 #include "xovium/physics.hpp"
 #include "xovium/view.hpp"
+#ifdef XOVIUM_TERRAIN
+#include "terrain_stream.hpp"
+#endif
 #ifdef XOVIUM_PX4
 #include "px4.hpp"
 #endif
@@ -25,7 +28,7 @@ struct Options {
     int hz = 500, instance = 0;
     double seconds = 0, speed = 1;
     bool px4 = false;
-    std::string csv, view;
+    std::string csv, view, terrain;
     xovium::Environment env;
 };
 
@@ -55,11 +58,15 @@ Options parse(int argc, char** argv) {
         else if (arg == "--instance") o.instance = number<int>(next());
         else if (arg == "--csv") o.csv = next();
         else if (arg == "--view-file") o.view = next();
+        else if (arg == "--terrain") {
+            o.terrain = next();
+            if (o.terrain.empty()) throw std::invalid_argument("missing terrain.json path");
+        }
         else if (arg == "--wind") {
             for (int j = 0; j < 3; ++j) o.env.wind_ned[j] = number<double>(next());
         } else if (arg == "--help") {
             std::cout << "xovium-sim [--demo | --px4] [--instance 0..254] [--hz 250|500|1000]\n"
-                         "  [--wind north east down] [--csv PATH] [--view-file NEW_PATH]\n"
+                         "  [--wind north east down] [--csv PATH] [--view-file NEW_PATH] [--terrain terrain.json]\n"
                          "  [--seconds N (0 continuous)] [--speed N (0 unpaced)]\n";
             std::exit(0);
         } else throw std::invalid_argument("unknown option: " + arg);
@@ -77,7 +84,7 @@ void publish(xovium::view::Channel& channel, const xovium::Cessna& aircraft) {
     const auto& c = aircraft.applied();
     channel.publish({xovium::view::signature, aircraft.time_us(), {p.x(), p.y(), p.z()},
                      {q.w(), q.x(), q.y(), q.z()}, c.roll, c.pitch, c.yaw, c.throttle,
-                     aircraft.propeller_rad(), aircraft.sensors().true_mps});
+                     aircraft.propeller_rad(), aircraft.sensors().true_mps, aircraft.sensors().agl});
 }
 
 void record(std::ostream& out, const xovium::Cessna& aircraft) {
@@ -94,13 +101,33 @@ void record(std::ostream& out, const xovium::Cessna& aircraft) {
     out << ',' << c.armed << ',' << c.roll << ',' << c.pitch << ',' << c.yaw << ',' << c.throttle;
     vector(m.specific_force);
     vector(m.gyro);
-    out << ',' << m.true_mps << ',' << m.differential_pa << ',' << m.air.pressure_pa << '\n';
+    out << ',' << m.true_mps << ',' << m.differential_pa << ',' << m.air.pressure_pa
+        << ',' << m.ground_msl << ',' << m.agl << ',' << m.wheels_on_ground << ',' << m.altitude_m
+        << ',' << m.latitude_deg << ',' << m.longitude_deg << '\n';
 }
 }
 
 int main(int argc, char** argv) try {
     using namespace xovium;
-    const auto options = parse(argc, argv);
+    auto options = parse(argc, argv);
+#ifdef XOVIUM_TERRAIN
+    std::unique_ptr<dynamic_terrain::World> world;
+    if (!options.terrain.empty()) {
+        world = std::make_unique<dynamic_terrain::World>(dynamic_terrain::load_config(options.terrain));
+        const auto& cfg = world->config();
+        options.env.latitude_deg = cfg.latitude;
+        options.env.longitude_deg = cfg.longitude;
+        options.env.altitude_m = cfg.altitude;
+        options.env.terrain = [&](double north, double east) {
+            const auto hit = world->sample(north, east);
+            return Ground{hit.height, Eigen::Map<const Vec>(hit.normal_ned.data())};
+        };
+        std::cout << "Dynamic Terrain z=" << cfg.zoom << " origin_msl=" << cfg.altitude
+                  << " raw_dem=" << world->datum() << std::endl;
+    }
+#else
+    if (!options.terrain.empty()) throw std::runtime_error("rebuild with dynamic-terrain-headless to use --terrain");
+#endif
     Cessna plane(options.hz, options.env);
     std::signal(SIGINT, interrupt);
     std::signal(SIGTERM, interrupt);
@@ -111,13 +138,23 @@ int main(int argc, char** argv) try {
         csv.exceptions(std::ios::failbit | std::ios::badbit);
         csv.open(options.csv);
         csv << std::setprecision(15) << "time_us,n,e,d,vn,ve,vd,qw,qx,qy,qz,p,q,r,armed,aileron,elevator,"
-            "rudder,throttle,ax,ay,az,gx,gy,gz,tas_mps,pitot_pa,pressure_pa\n";
+            "rudder,throttle,ax,ay,az,gx,gy,gz,tas_mps,pitot_pa,pressure_pa,"
+            "ground_msl_m,agl_m,wheels_on_ground,altitude_msl_m,latitude_deg,longitude_deg\n";
         record(csv, plane);
     }
     view::Channel viewer;
+#ifdef XOVIUM_TERRAIN
+    std::unique_ptr<view::TerrainStream> tiles;
+#endif
     if (!options.view.empty()) {
         if (!viewer.open_file(options.view.c_str(), true))
             throw std::runtime_error("cannot create viewer file (choose a new path)");
+#ifdef XOVIUM_TERRAIN
+        if (world) {
+            tiles = std::make_unique<view::TerrainStream>(*world, options.view + ".terrain");
+            tiles->update(0, 0);
+        }
+#endif
         publish(viewer, plane);
     }
     std::cout << "Xovium RC Cessna " << Cessna::mass() << " kg, " << options.hz << " Hz, "
@@ -140,12 +177,17 @@ int main(int argc, char** argv) try {
             input = demo(plane);
         if (!plane.time_us()) epoch = Clock::now();
         plane.advance(input);
+#ifdef XOVIUM_TERRAIN
+        if (tiles) tiles->update(plane.state().position.x(), plane.state().position.y());
+#endif
         if (viewer.connected()) publish(viewer, plane);
         if (csv.is_open()) record(csv, plane);
         if (plane.time_us() % 1000000 == 0 || (end && plane.time_us() >= end)) {
             std::cout << std::fixed << std::setprecision(3) << "SIM t=" << plane.time_us()*1e-6
                       << " height=" << -plane.state().position.z() << " tas=" << plane.sensors().true_mps
-                      << " armed=" << input.armed << " throttle=" << plane.applied().throttle << std::endl;
+                      << " armed=" << input.armed << " throttle=" << plane.applied().throttle
+                      << " agl=" << plane.sensors().agl << " ground_msl=" << plane.sensors().ground_msl
+                      << " wheels=" << plane.sensors().wheels_on_ground << std::endl;
         }
         if (options.speed > 0)
             std::this_thread::sleep_until(epoch + std::chrono::microseconds(
