@@ -151,6 +151,26 @@ For a separate build without MAVLink headers, use `-DXOVIUM_PX4=OFF` and a diffe
 
 The [test report](docs/validation.md) describes the checks and their limitations. [Component origins](THIRD_PARTY.md) lists the sources of the model and the code it reuses.
 
+## Numerical physics checks
+
+The [report](docs/physics/README.md) lists RMSE, bias and peak absolute error for 16 channels. The [plots](docs/physics/residuals.svg) show the difference between simulated and reference values. The flight comparison uses a fixed 1000 Hz run. Bench tests use analytical references. These checks detect model changes and integration errors. Accuracy relative to a real Cessna remains unverified.
+
+With `BUILD_TESTING=ON`, CTest creates the report in `build/validation/`. You can regenerate it separately or compare a simulation CSV with your own measurements.
+
+```bash
+python3 tools/validate.py --build-dir build --output build/validation
+
+python3 tools/validate.py --flight simulation.csv --reference measurements.csv \
+  --channels agl_m tas_mps --conditions "RC Cessna, mass 1.67 kg, calm air, straight flight" \
+  --output build/comparison
+```
+
+The [method and CSV format](docs/validation.md#numerical-references-and-csv-import) cover time alignment, units and limitations. The script writes Markdown, SVG and JSON files locally.
+
 ## Prototype limitations
 
 The simulator supports one RC aircraft. Aerodynamic coefficients, thrust, servo response and landing gear characteristics are approximate. The model has yet to be compared with flight measurements. A height map or a flat runway defines the physical ground surface. Trees and buildings in the imagery have no separate collision geometry. The scenery around the flat runway is visual only. The simulator does not yet send camera or LiDAR data to PX4.
+
+## License
+
+[BSD 3-Clause](LICENSE) covers the original Xovium Sim code. The RC Cessna model and third-party components retain [their own terms](THIRD_PARTY.md), including the [model license](models/LICENSE).

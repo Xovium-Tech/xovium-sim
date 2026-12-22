@@ -1,0 +1,167 @@
+{
+  "kind": "Numerical regression",
+  "conditions": "RC Cessna demo controller, flat runway at 489.4 m MSL, zero wind, 60 s. The candidate integrates at 500 Hz and exchanges controls at 250 Hz. The flight trace is compared at 10 Hz from brake release through climb and orbit. Thresholds below are regression budgets for the software.",
+  "channels": {
+    "n": {
+      "samples": 601,
+      "rmse": 1.715796308863165e-05,
+      "bias": -8.031114740162546e-06,
+      "peak": 3.500348699958522e-05,
+      "unit": "m",
+      "rmse_limit": 0.0001,
+      "peak_limit": 0.0005,
+      "passed": true
+    },
+    "e": {
+      "samples": 601,
+      "rmse": 1.5278072438054187e-05,
+      "bias": -1.6017250837284027e-06,
+      "peak": 2.881081481120873e-05,
+      "unit": "m",
+      "rmse_limit": 0.0001,
+      "peak_limit": 0.0005,
+      "passed": true
+    },
+    "agl_m": {
+      "samples": 601,
+      "rmse": 1.994864105111736e-06,
+      "bias": 1.1427546804719896e-06,
+      "peak": 6.896736791994762e-06,
+      "unit": "m",
+      "rmse_limit": 0.0001,
+      "peak_limit": 0.0005,
+      "passed": true
+    },
+    "tas_mps": {
+      "samples": 601,
+      "rmse": 1.0456595294054965e-06,
+      "bias": -3.1666599526533504e-09,
+      "peak": 7.167135239960487e-06,
+      "unit": "m/s",
+      "rmse_limit": 3e-05,
+      "peak_limit": 0.0002,
+      "passed": true
+    },
+    "vn": {
+      "samples": 601,
+      "rmse": 2.5311535873999926e-06,
+      "bias": -2.9156925963461807e-07,
+      "peak": 7.904979700157355e-06,
+      "unit": "m/s",
+      "rmse_limit": 3e-05,
+      "peak_limit": 0.0002,
+      "passed": true
+    },
+    "ve": {
+      "samples": 601,
+      "rmse": 2.24050595492726e-06,
+      "bias": 3.0395538169137847e-07,
+      "peak": 3.7068700771969443e-06,
+      "unit": "m/s",
+      "rmse_limit": 3e-05,
+      "peak_limit": 0.0002,
+      "passed": true
+    },
+    "vd": {
+      "samples": 601,
+      "rmse": 2.9751632468677304e-06,
+      "bias": -2.011496695876735e-08,
+      "peak": 4.915135957994643e-05,
+      "unit": "m/s",
+      "rmse_limit": 3e-05,
+      "peak_limit": 0.0002,
+      "passed": true
+    },
+    "p": {
+      "samples": 601,
+      "rmse": 1.0320911283031392e-07,
+      "bias": -1.8576785739548228e-10,
+      "peak": 1.4498854615033197e-06,
+      "unit": "rad/s",
+      "rmse_limit": 3e-05,
+      "peak_limit": 0.0002,
+      "passed": true
+    },
+    "q": {
+      "samples": 601,
+      "rmse": 3.7584284415966835e-06,
+      "bias": 9.598028147183901e-09,
+      "peak": 7.342644878605142e-05,
+      "unit": "rad/s",
+      "rmse_limit": 3e-05,
+      "peak_limit": 0.0002,
+      "passed": true
+    },
+    "r": {
+      "samples": 601,
+      "rmse": 1.7577182694337505e-08,
+      "bias": 3.894537183550996e-09,
+      "peak": 1.5122685794941026e-07,
+      "unit": "rad/s",
+      "rmse_limit": 3e-05,
+      "peak_limit": 0.0002,
+      "passed": true
+    },
+    "lift": {
+      "samples": 23,
+      "rmse": 1.4597790300648175e-14,
+      "bias": -3.3843700788709257e-15,
+      "peak": 4.263256414560601e-14,
+      "unit": "N",
+      "rmse_limit": 1e-10,
+      "peak_limit": 1e-09,
+      "passed": true
+    },
+    "drag": {
+      "samples": 23,
+      "rmse": 1.6693522376789722e-15,
+      "bias": -7.916372871240246e-16,
+      "peak": 5.329070518200751e-15,
+      "unit": "N",
+      "rmse_limit": 1e-10,
+      "peak_limit": 1e-09,
+      "passed": true
+    },
+    "thrust": {
+      "samples": 46,
+      "rmse": 2.2741021483439176e-16,
+      "bias": -2.172175482962263e-17,
+      "peak": 8.881784197001252e-16,
+      "unit": "N",
+      "rmse_limit": 1e-10,
+      "peak_limit": 1e-09,
+      "passed": true
+    },
+    "servo": {
+      "samples": 250,
+      "rmse": 2.0824489103823637e-06,
+      "bias": 5.892508253424467e-07,
+      "peak": 1.4018657491843278e-05,
+      "unit": "1",
+      "rmse_limit": 5e-06,
+      "peak_limit": 3e-05,
+      "passed": true
+    },
+    "motor": {
+      "samples": 250,
+      "rmse": 3.166946597812549e-07,
+      "bias": 1.266894104138272e-07,
+      "peak": 1.5446989559131374e-06,
+      "unit": "1",
+      "rmse_limit": 1e-06,
+      "peak_limit": 5e-06,
+      "passed": true
+    },
+    "gear": {
+      "samples": 251,
+      "rmse": 0.00016252882421503243,
+      "bias": 7.865429647086826e-07,
+      "peak": 0.0005225470544516497,
+      "unit": "N",
+      "rmse_limit": 0.0005,
+      "peak_limit": 0.001,
+      "passed": true
+    }
+  },
+  "baseline_commit": "f172f00be70c257d5bec8b3c192928e0f9afe659"
+}

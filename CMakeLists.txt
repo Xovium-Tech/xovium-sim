@@ -55,6 +55,13 @@ if(BUILD_TESTING)
     add_executable(core_tests tests/core.cpp)
     target_link_libraries(core_tests PRIVATE xovium_core)
     add_test(NAME physics COMMAND core_tests)
+    add_executable(physics_probe tests/bench.cpp)
+    target_include_directories(physics_probe PRIVATE "${GENERATED}")
+    target_link_libraries(physics_probe PRIVATE xovium_core)
+    add_test(NAME physics_regression COMMAND Python3::Interpreter
+        "${CMAKE_CURRENT_SOURCE_DIR}/tools/validate.py" --build-dir $<TARGET_FILE_DIR:xovium-sim>
+        --output "${CMAKE_CURRENT_BINARY_DIR}/validation")
+    add_test(NAME reference_csv COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_csv.py")
     add_test(NAME integration COMMAND Python3::Interpreter
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration.py" $<TARGET_FILE:xovium-sim>)
     if(XOVIUM_LOOPBACK_TESTS AND XOVIUM_PX4 AND MAVLINK_INCLUDE_DIR)

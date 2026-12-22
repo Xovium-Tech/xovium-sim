@@ -55,3 +55,31 @@ The test started with an empty source directory at the default world coordinates
 - The headless demo produced identical CSVs on a cold start and a repeat run with `--terrain-offline`. A separate comparison with Unreal using the default cache at 30, 60 and 120 FPS also produced byte-for-byte identical CSVs.
 
 The [local HTTP server test](../tests/stream_http.py) simulates an HTTP 503 response, a corrupt PNG with HTTP 200, delayed imagery and a missing required tile. With a warm cache, repeating the tested route generated no requests. Delayed imagery left the trajectory unchanged. When the starting elevation was unavailable, the core exited with an error before publishing any state.
+
+## Numerical references and CSV import
+
+The [table and plots](physics/README.md) cover the RC Cessna in this repository. No coefficients were fitted to the test results. The numerical tolerances in the [validation script](../tools/validate.py) detect software regressions. A small RMSE between two runs of the same model cannot establish accuracy relative to a real aircraft.
+
+### Reference generation
+
+The [reference trajectory](../tests/data/cessna-1000hz.csv) comes from revision [f172f00](https://github.com/Xovium-Tech/xovium-sim/commit/f172f00be70c257d5bec8b3c192928e0f9afe659) built in Release mode on Ubuntu 24.04 with GCC 13. The command `build/xovium-sim --demo --hz 1000 --seconds 60 --speed 0 --csv flight.csv` ran the aircraft on a flat runway with no wind. Starting at sample zero, every 25th row of the 250 Hz CSV was retained with 12 significant digits. This gave 601 samples from 0 to 60 s inclusive. The comparison uses the same timestamps for the current model at 500 Hz. CTest leaves the reference file unchanged.
+
+The [test bench](../tests/bench.cpp) calls the production model code. The force test uses an airspeed of 16 m/s, zero sideslip and angles of attack from −10° to 12°. It compares lift and drag against the specified pre-stall polar. Thrust is the difference in axial force between full and zero throttle. These tests check the implementation of the equations. Calibrating the coefficients requires aerodynamic and thrust measurements.
+
+The reference for the roll servo and throttle uses a continuous rate-limited response followed by exponential settling. For a step to `u = 0.733`, the transition occurs at `t₀ = u/r − τ`. The response is `r·t` before the transition and `u − r·τ·exp(−(t−t₀)/τ)` afterwards. At rest, the test compares the sum of the three spring forces to the aircraft weight. This static check cannot establish the accuracy of landing damping.
+
+### Compare your own recordings
+
+Each CSV needs a `time_us` column in whole microseconds and at least one measurement channel in common. Use the same time origin, axes and units in both files. Distinguish ground speed from airspeed and altitude above mean sea level from height above ground.
+
+| Fields | Meaning and units |
+|---|---|
+| `n,e,d`, `vn,ve,vd` | Centre of mass position in metres and velocity in m/s in the north-east-down frame |
+| `agl_m`, `altitude_msl_m`, `ground_msl_m` | Height above ground, centre of mass altitude above mean sea level and ground elevation above mean sea level, in metres |
+| `tas_mps`, `pitot_pa`, `pressure_pa` | True airspeed in m/s, differential pressure and static pressure in Pa |
+| `p,q,r`, `gx,gy,gz`, `ax,ay,az` | Angular rates and gyroscope readings in rad/s, and specific force in m/s² in the forward-right-down frame |
+| `aileron,elevator,rudder,throttle` | Normalised control surface positions from −1 to 1 and throttle from 0 to 1 |
+
+Each file must have at least two rows with strictly increasing timestamps. The script linearly interpolates model values at the reference timestamps and rejects extrapolation, duplicate timestamps and non-numeric values. Without `--channels`, it compares all supported channels shared by the files. Split recordings at gaps before comparing continuous intervals. Use `--conditions` to describe the data source, mass, wind, control mode and manoeuvre. CSV comparison leaves model parameters unchanged and does not replay pilot inputs.
+
+Each error is the simulated value minus the reference value. All samples have equal weight. The report lists sample count, RMSE, signed mean error and peak absolute error for each channel. External CSV comparisons have no pass or fail verdict. Measurement files stay local.
