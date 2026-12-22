@@ -27,7 +27,9 @@ jobs:
         with:
           repository: PX4/PX4-Autopilot
           ref: v1.16.0
-          submodules: recursive
+          # CMake initializes the SITL dependencies. A shallow NuttX checkout
+          # lacks the release tags required by PX4's version generator.
+          submodules: false
           path: deps/px4
           persist-credentials: false
       - name: Build the lockstep autopilot
