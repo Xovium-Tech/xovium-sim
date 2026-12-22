@@ -30,6 +30,8 @@ def cli():
     p.add_argument("--hz", type=int, choices=[250, 500, 1000], default=500)
     p.add_argument("--wind", nargs=3, type=float, default=(0, 0, 0), metavar=("N", "E", "D"))
     p.add_argument("--csv", type=Path, help="write the 250 Hz state history")
+    p.add_argument("--terrain", type=Path, nargs="?", const=PREFIX / "shared/worlds/dynamic_terrain/terrain.json",
+                   metavar="FILE", help="use Dynamic Terrain, optionally from a specific terrain.json")
     view = p.add_mutually_exclusive_group()
     view.add_argument("--headless", action="store_true", help="no engine process (default)")
     view.add_argument("--unreal", action="store_true", help="start Unreal in a window")
@@ -118,6 +120,10 @@ def launch(args, run, children):
     sim = [ROOT / "build/xovium-sim", "--px4" if args.px4 else "--demo",
            "--instance", str(args.instance), "--seconds", str(args.seconds),
            "--speed", str(args.speed), "--hz", str(args.hz), "--wind", *map(str, args.wind)]
+    if args.terrain:
+        if not args.terrain.is_file():
+            raise RuntimeError(f"missing terrain config: {args.terrain}")
+        sim.extend(["--terrain", args.terrain.resolve()])
     if args.csv:
         if args.csv.exists() or args.csv.is_symlink():
             raise RuntimeError(f"CSV file already exists: {args.csv}")
@@ -134,6 +140,8 @@ def launch(args, run, children):
             mode.extend([f"-XoviumShot={path}", f"-XoviumShotAt={args.shot_at}"])
         view = run / 'pose.shm'
         sim.extend(["--view-file", view])
+        if args.terrain:
+            mode.append(f"-XoviumTerrain={view}.terrain")
         ue = spawn("view", [UE / "Engine/Binaries/Linux/UnrealEditor", PROJECT, "/Engine/Maps/Entry",
                             "-game", "-unattended", "-nosound", "-nosplash", "-stdout", "-FullStdOutLogOutput",
                             f"-XoviumPose={view}", *mode])
@@ -189,6 +197,8 @@ def launch(args, run, children):
                     raise RuntimeError("takeoff not confirmed")
                 if 'view' in children:
                     wait_ready(children['view'], run / 'view.log', 'XOVIUM_POSE time_us=', 5)
+                    if args.terrain:
+                        wait_ready(children['view'], run / 'view.log', 'XOVIUM_TERRAIN_READY', 15)
                 if args.screenshot:
                     deadline = time.monotonic() + 5
                     while not args.screenshot.is_file():

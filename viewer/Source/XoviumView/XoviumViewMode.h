@@ -21,6 +21,13 @@ public:
     bool bStale = true;
 private:
     void BuildAirfield();
+    void RefreshTerrain();
+    bool LoadTile(const FString& Name);
+    FString TerrainDirectory;
+    TArray<FString> TerrainIndex;
+    double NextTerrainPoll = 0;
+    UPROPERTY() TMap<FString, TObjectPtr<UProceduralMeshComponent>> TerrainTiles;
+    UPROPERTY() TObjectPtr<AActor> LandscapeRoot;
     bool LoadCessna();
     void ApplyPose();
     FString PoseFile, Screenshot;

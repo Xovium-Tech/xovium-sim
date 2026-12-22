@@ -29,3 +29,19 @@ At all three frame caps, the header and all 3,501 samples matched the headless C
 - The [Unreal screenshot](cessna-px4.png) comes from a PX4 flight after 23 seconds of simulation. The camera and renderer had no role in flight control.
 
 These tests check how the software components work together. Assessing the model's fidelity to a specific aircraft requires thrust and aerodynamic measurements and real flight logs.
+
+## Dynamic Terrain
+
+A separate test at `35.7162542, −120.7615102` used `zoom = 15`, `radius = 2` and a starting elevation of 280 m. The raw elevation in the cache at that point was 272.492 m. After applying the datum offset, the surface 50 m to the north was at 280.811 m. The core placed the Cessna on all three wheels with the centre of mass 0.135 m above ground.
+
+| Test | Result |
+|---|---|
+| PX4 SITL, 1000 Hz, 75 s headless | 28.93–31.40 m AGL over the final 20 s |
+| PX4 SITL, 1000 Hz, 75 s with Unreal Vulkan | 28.84–31.31 m AGL over the final 20 s. The window of 25 grids updated as the aircraft crossed from tile 5392/12899 to 5391/12899 |
+| Built-in controller, 500 Hz, 14 s | At 30, 60 and 120 FPS the CSV matched the headless run byte for byte |
+| Built-in controller, 500 Hz, 60 s | All 15,001 samples matched across the headless run, streaming to Unreal and the offline copy of the map |
+| Unreal NullRHI, elevation-only region | The client received the pose and 25 grids without imagery |
+
+The built-in controller supplied deterministic trajectories for comparison. Separate checks for each PX4 instance covered takeoff confirmation, arming state, wheel contact and height above ground.
+
+The [offline tests](../tests/terrain.py) generate a synthetic slope, cross several XYZ tile boundaries, compare the triangle in the viewer packet against the CSV height and check that the simulation stops at a cliff. The [core tests](../tests/core.cpp) also cover rolling downhill below the local zero elevation and striking the surface with a wingtip. A build with terrain enabled and PX4 disabled passed CTest with AddressSanitizer and UndefinedBehaviorSanitizer, with leak detection disabled.

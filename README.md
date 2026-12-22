@@ -1,6 +1,6 @@
 # Xovium Sim
 
-Xovium Sim is a Linux flight simulator for a radio-controlled Cessna. Its C++20 core computes flight dynamics, runway contact and sensor readings. PX4 SITL or the built-in demo controller flies the aircraft. You can run Unreal Engine 5.6 in a separate process to watch the flight.
+Xovium Sim is a Linux flight simulator for a radio-controlled Cessna. Its C++20 core computes flight dynamics, ground contact and sensor readings. PX4 SITL or the built-in demo controller flies the aircraft. You can run Unreal Engine 5.6 in a separate process to watch the flight.
 
 ![RC Cessna during a PX4 SITL test flight in Unreal Engine](docs/cessna-px4.png)
 
@@ -19,13 +19,51 @@ Run one of these commands from the repository root. The script builds the compon
 ./run.sh --px4 --takeoff --unreal
 ```
 
-Without `--seconds`, the flight continues until you press Ctrl+C. To try the viewer without an autopilot, run `./run.sh --demo --unreal`. Press **1** for the chase camera, **2** for a side view or **3** for a forward view. The lower left corner shows simulation time, airspeed, height above the runway and throttle.
+Without `--seconds`, the flight continues until you press Ctrl+C. To try the viewer without an autopilot, run `./run.sh --demo --unreal`. Press **1** for the chase camera, **2** for a side view or **3** for a forward view. The lower left corner shows simulation time, airspeed, height of the centre of mass above ground level (AGL) and throttle.
 
 `--px4` starts SITL with the motor off. Add `--takeoff` for automatic takeoff. The script waits for a valid global position, requests a standard takeoff and checks that the aircraft climbs. It never forces arming. For a standalone test without a radio or ground station, the script sets `COM_RC_IN_MODE=4` and `NAV_DLL_ACT=0` only on the local SITL instance.
+
+## Fly over Dynamic Terrain
+
+Place the separate `dynamic-terrain-headless` repository next to `xovium-sim`. CMake builds the library from source alongside the simulator. For a different layout, run `cmake -S . -B build -DDYNAMIC_TERRAIN_ROOT=/path/to/dynamic-terrain-headless`. Use `-DXOVIUM_TERRAIN=OFF` to build with only the flat runway.
+
+```bash
+# Check the physics and record height above ground
+./run.sh --terrain --demo --headless --speed 0 --seconds 60 --csv hills.csv
+
+# Fly with PX4 over real terrain without a graphics process
+./run.sh --terrain --px4 --takeoff --headless --hz 1000 --speed 0 --seconds 75
+
+# View the same terrain in Unreal Engine
+./run.sh --terrain --px4 --takeoff --unreal
+
+# Choose a different map region
+./run.sh --terrain /path/to/terrain.json --demo --headless --seconds 30
+```
+
+Without `--terrain`, the simulator uses the flat runway. With the flag alone, the script selects `../xovium/shared/worlds/dynamic_terrain/terrain.json`. When invoking the binary directly, always supply a path after `--terrain`. The `origin` field sets the starting point, GPS coordinates and altitude above mean sea level. Choose ground that is level enough for takeoff to the north. The simulator neither levels the ground nor steers around hills.
+
+### Maps and collisions
+
+The core reads Terrarium elevation tiles from a local cache. Each tile needs a ring of neighbours to supply shared vertices. New grids load as the aircraft moves. If a required elevation tile is missing or damaged, the simulator stops and logs the file path in `sim.log`. Satellite images supply textures only. To fly offline, copy the region to a separate directory.
+
+```bash
+cmake -S ../dynamic-terrain-headless -B ../dynamic-terrain-headless/build -DCMAKE_BUILD_TYPE=Release
+cmake --build ../dynamic-terrain-headless/build -j4
+../dynamic-terrain-headless/build/terrain-prepare ../xovium/shared/worlds/dynamic_terrain/terrain.json build/area --imagery
+./run.sh --terrain build/area/terrain.json --demo --headless --speed 0 --seconds 60
+```
+
+`terrain-prepare` requires libcurl and a new output directory. Omit `--imagery` if you only need elevations. The tool uses local files by default. Pass `--fetch` to `terrain-prepare` to download missing tiles from the configured source.
+
+The core samples the height and triangle normal separately for each wheel. It computes suspension compression and damping along the normal, with friction and steering in the tangent plane. The parking brake stays on until arming. Each step checks six points on the airframe, including the nose, wingtips and tail. An airframe strike ends the flight with `airframe hit terrain` and the north/east coordinates. The model omits airframe bounce and structural damage.
+
+In the log, `height` is the height of the centre of mass above the starting elevation. The CSV includes `ground_msl_m`, `altitude_msl_m`, `agl_m`, `wheels_on_ground`, `latitude_deg` and `longitude_deg`. AGL is the aircraft altitude minus the surface elevation directly under the centre of mass. The Unreal overlay displays AGL.
 
 ### Dependencies and paths
 
 - The standalone demo requires CMake 3.20 or later, a C++20 compiler, Eigen 3 and Python 3.9 or later. It has been tested on Ubuntu 24.04 with GCC 13.
+- Dynamic Terrain requires pkg-config, libpng and json-c. On Ubuntu, install `pkg-config`, `libpng-dev` and `libjson-c-dev`.
 - For PX4, use a **PX4 v1.16** lockstep build that includes `bin/px4`, `etc/init.d-posix` and the MAVLink headers under `mavlink/common/mavlink.h`.
 - For graphics, install **Unreal Engine 5.6** for Linux with its build tools and Vulkan. The first build and shader compilation may take several minutes.
 
@@ -42,6 +80,7 @@ The default paths are `../xovium/px4/source/build/px4_sitl_default` and `../xovi
 
 | Flag | Purpose |
 |---|---|
+| `--terrain [FILE]` | Read terrain from the Xovium configuration or a custom `terrain.json` |
 | `--hz 250\|500\|1000` | Physics integration rate, 500 Hz by default |
 | `--speed 1` | Simulation speed relative to wall time. Use 0 to run as fast as possible |
 | `--seconds 75` | Flight duration in simulation time, rounded up to the next 4 ms boundary |
@@ -63,6 +102,8 @@ Run `./run.sh --help` for all options. Each session gets its own directory under
 - [PX4](src/px4.cpp) receives MAVLink `HIL_SENSOR`, `HIL_GPS` and `HIL_STATE_QUATERNION` messages and returns `HIL_ACTUATOR_CONTROLS`. Each 4 ms interval contains one, two or four physics steps. The core averages specific force and angular velocity over that interval and adds reproducible barometer and magnetometer noise. The process exits with an error if the connection drops.
 - [Unreal Engine](viewer/Source/XoviumView) reads the latest [pose](include/xovium/view.hpp) from a shared file mapped with `mmap`. If the reader is busy, the core skips that update without waiting. The core supplies the aircraft pose, control surface positions and propeller phase. The viewer can skip frames when the frame rate drops. This version sends no renderer feedback to the autopilot.
 
+With Dynamic Terrain enabled, a [separate thread](src/terrain_stream.cpp) publishes the mesh and available imagery to `pose.shm.terrain/` in the session directory. [XVT1 packets](include/xovium/terrain_frame.hpp) carry grid axes in metres and an array of local heights. The [UE client](viewer/Source/XoviumView/TerrainView.cpp) converts metres to centimetres, uses the same cell diagonal and loads one patch per frame. It disables collisions on the visual mesh. The display radius is limited to three tiles in each direction. The client reads cached imagery up to `zoom + 2` and uses a solid colour when images are missing. Headless mode skips the publishing thread. Version 2 of the pose channel occupies 128 bytes. Rebuild the viewer and core together.
+
 ## Build and test
 
 ```bash
@@ -75,6 +116,8 @@ python3 tests/system.py --px4
 ./tools/build-view.sh
 python3 tests/system.py --unreal
 python3 tests/system.py --px4 --unreal
+python3 tests/system.py --terrain --px4
+python3 tests/system.py --terrain --px4 --unreal
 ```
 
 For a separate build without MAVLink headers, use `-DXOVIUM_PX4=OFF` and a different build directory. The default build also supports demo flights when those headers are missing. The physics library is available as the `xovium_core` CMake target. Running `build/xovium-sim --px4` directly waits for an external connection. Use `run.sh` to start both processes automatically.
@@ -83,4 +126,4 @@ The [test report](docs/validation.md) describes the checks and their limitations
 
 ## Prototype limitations
 
-The simulator supports one RC aircraft. Aerodynamic coefficients, thrust, servo response and landing gear characteristics are approximate. The model has yet to be compared with flight measurements. The runway is flat. Hills, trees and buildings are scenery only. This version has no collisions with those objects, airframe damage, dynamic terrain or camera and LiDAR feeds to PX4.
+The simulator supports one RC aircraft. Aerodynamic coefficients, thrust, servo response and landing gear characteristics are approximate. The model has yet to be compared with flight measurements. A height map or a flat runway defines the physical ground surface. Trees and buildings in the imagery have no separate collision geometry. The scenery around the flat runway is visual only. The simulator does not yet send camera or LiDAR data to PX4.

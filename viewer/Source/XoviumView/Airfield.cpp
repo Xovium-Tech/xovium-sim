@@ -37,6 +37,15 @@ void AXoviumViewMode::BuildAirfield()
     Sky->SetMobility(EComponentMobility::Movable);
     Sky->SetIntensity(.75f);
     Sky->RecaptureSky();
+    if (!TerrainDirectory.IsEmpty())
+    {
+        LandscapeRoot = World->SpawnActor<AActor>();
+        auto* Scene = NewObject<USceneComponent>(LandscapeRoot);
+        LandscapeRoot->SetRootComponent(Scene);
+        LandscapeRoot->AddInstanceComponent(Scene);
+        Scene->RegisterComponent();
+        return;
+    }
 
     // A flat runway at world Z=0, matching the plane in the contact model.
     // The surrounding scenery is decorative and has no collision.

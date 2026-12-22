@@ -8,7 +8,7 @@ public class XoviumView : ModuleRules
         PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
         CppStandard = CppStandardVersion.Cpp20;
         PrivateDependencyModuleNames.AddRange(new[] {
-            "Core", "CoreUObject", "Engine", "InputCore", "Json", "ProceduralMeshComponent"
+            "Core", "CoreUObject", "Engine", "InputCore", "ImageCore", "Json", "ProceduralMeshComponent"
         });
         PrivateIncludePaths.Add(Path.GetFullPath(Path.Combine(ModuleDirectory, "../../../include")));
     }

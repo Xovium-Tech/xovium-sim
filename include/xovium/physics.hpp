@@ -2,6 +2,7 @@
 #include <Eigen/Geometry>
 #include <array>
 #include <cstdint>
+#include <functional>
 
 namespace xovium {
 using Vec = Eigen::Vector3d;
@@ -14,10 +15,19 @@ struct Air {
 };
 Air atmosphere(double altitude_m);
 
+struct Ground {
+    double height = 0; // UP relative to the local origin, metres
+    Vec normal = -Vec::UnitZ(); // unit vector, outward in NED
+};
+
 struct Environment {
     Vec wind_ned = Vec::Zero();
-    double altitude_m = 489.4;  // runway MSL
+    double altitude_m = 489.4;  // origin MSL
     double latitude_deg = 47.397742, longitude_deg = 8.545594;
+    std::function<Ground(double north, double east)> terrain;
+    Ground ground(const Vec& point) const {
+        return terrain ? terrain(point.x(), point.y()) : Ground{};
+    }
 };
 
 struct Controls {
@@ -42,6 +52,8 @@ struct Measurements {
     double latitude_deg, longitude_deg, altitude_m;
     double differential_pa, true_mps, indicated_mps;
     Air air;
+    double ground_msl, agl; // under the centre of mass
+    int wheels_on_ground;
 };
 
 class Cessna {
