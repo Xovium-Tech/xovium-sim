@@ -11,7 +11,7 @@ class TerrainStream {
 public:
     TerrainStream(dynamic_terrain::World& world, std::filesystem::path dir);
     ~TerrainStream();
-    void update(double north, double east);
+    void update(double north, double east, bool refresh = false);
 private:
     void run(std::stop_token stop);
     dynamic_terrain::World& world_;

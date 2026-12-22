@@ -25,6 +25,8 @@ private:
     bool LoadTile(const FString& Name);
     FString TerrainDirectory;
     TArray<FString> TerrainIndex;
+    TMap<FString, int64> TerrainPacketSizes;
+    TSet<FString> ReadyImages;
     double NextTerrainPoll = 0;
     UPROPERTY() TMap<FString, TObjectPtr<UProceduralMeshComponent>> TerrainTiles;
     UPROPERTY() TObjectPtr<AActor> LandscapeRoot;

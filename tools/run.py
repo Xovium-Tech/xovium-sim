@@ -15,6 +15,9 @@ PREFIX = ROOT.parent / "xovium"
 PX4 = Path(os.getenv("PX4_BUILD", PREFIX / "px4/source/build/px4_sitl_default")).resolve()
 UE = Path(os.getenv("UE_ROOT", PREFIX / "simulation/unreal-engine/engine")).resolve()
 PROJECT = ROOT / "viewer/XoviumView.uproject"
+DEFAULT_TERRAIN = PREFIX / "shared/worlds/dynamic_terrain/terrain.json"
+if not DEFAULT_TERRAIN.is_file():
+    DEFAULT_TERRAIN = ROOT.parent / "dynamic-terrain-headless/examples/terrain.json"
 
 
 def cli():
@@ -30,8 +33,10 @@ def cli():
     p.add_argument("--hz", type=int, choices=[250, 500, 1000], default=500)
     p.add_argument("--wind", nargs=3, type=float, default=(0, 0, 0), metavar=("N", "E", "D"))
     p.add_argument("--csv", type=Path, help="write the 250 Hz state history")
-    p.add_argument("--terrain", type=Path, nargs="?", const=PREFIX / "shared/worlds/dynamic_terrain/terrain.json",
-                   metavar="FILE", help="use Dynamic Terrain, optionally from a specific terrain.json")
+    p.add_argument("--terrain", type=Path, nargs="?", const=DEFAULT_TERRAIN,
+                   metavar="FILE", help="stream missing tiles from the sources in terrain.json")
+    p.add_argument("--terrain-cache", type=Path, metavar="DIR", help="private tile cache (default .cache/terrain)")
+    p.add_argument("--terrain-offline", action="store_true", help="use only cached tiles, disable all tile downloads")
     view = p.add_mutually_exclusive_group()
     view.add_argument("--headless", action="store_true", help="no engine process (default)")
     view.add_argument("--unreal", action="store_true", help="start Unreal in a window")
@@ -41,6 +46,8 @@ def cli():
     p.add_argument("--screenshot", type=Path, help="save a PNG from Unreal")
     p.add_argument("--shot-at", type=float, help="simulation time of screenshot, default 5 s or 23 s with --takeoff")
     args = p.parse_args()
+    if not args.terrain and (args.terrain_cache or args.terrain_offline):
+        p.error("--terrain-cache and --terrain-offline require --terrain")
     if not 1 <= args.fps <= 240:
         p.error("--fps must be 1..240")
     if not (0 <= args.seconds <= 86400 and (args.speed == 0 or .01 <= args.speed <= 1000)):
@@ -106,7 +113,10 @@ def wait_ready(child, path, token, timeout):
             if child.poll() is not None:
                 break
             time.sleep(.05)
-    raise RuntimeError(f"did not receive {token}, see {path}")
+    detail = ""
+    if path.name == "sim.log":
+        detail = " ".join(path.read_text(errors="replace").splitlines()[-1:])
+    raise RuntimeError(f"{detail} did not receive {token}, see {path}".strip())
 
 
 def launch(args, run, children):
@@ -124,6 +134,9 @@ def launch(args, run, children):
         if not args.terrain.is_file():
             raise RuntimeError(f"missing terrain config: {args.terrain}")
         sim.extend(["--terrain", args.terrain.resolve()])
+        sim.extend(["--terrain-cache", (args.terrain_cache or ROOT / ".cache/terrain").resolve()])
+        if args.terrain_offline:
+            sim.append("--terrain-offline")
     if args.csv:
         if args.csv.exists() or args.csv.is_symlink():
             raise RuntimeError(f"CSV file already exists: {args.csv}")
@@ -149,7 +162,7 @@ def launch(args, run, children):
 
     core = spawn("sim", sim)
     if px4:
-        wait_ready(core, run / "sim.log", "LISTENING ", 10)
+        wait_ready(core, run / "sim.log", "LISTENING ", 120 if args.terrain else 10)
         spawn('px4', *px4)
 
     takeoff_at = None

@@ -41,20 +41,28 @@ Place the separate `dynamic-terrain-headless` repository next to `xovium-sim`. C
 ./run.sh --terrain /path/to/terrain.json --demo --headless --seconds 30
 ```
 
-Without `--terrain`, the simulator uses the flat runway. With the flag alone, the script selects `../xovium/shared/worlds/dynamic_terrain/terrain.json`. When invoking the binary directly, always supply a path after `--terrain`. The `origin` field sets the starting point, GPS coordinates and altitude above mean sea level. Choose ground that is level enough for takeoff to the north. The simulator neither levels the ground nor steers around hills.
+With `--terrain`, the simulator downloads missing tiles at startup and during flight. You can fly without preparing a map. Omit the flag for a flat runway. If you omit the path, the script looks for `../xovium/shared/worlds/dynamic_terrain/terrain.json` and falls back to `../dynamic-terrain-headless/examples/terrain.json`. When invoking the binary directly, always supply a path after `--terrain`. The `origin` field sets the starting point, GPS coordinates and altitude above mean sea level. Choose ground that is level enough for takeoff to the north. The simulator neither levels the ground nor steers around hills.
 
 ### Maps and collisions
 
-The core reads Terrarium elevation tiles from a local cache. Each tile needs a ring of neighbours to supply shared vertices. New grids load as the aircraft moves. If a required elevation tile is missing or damaged, the simulator stops and logs the file path in `sim.log`. Satellite images supply textures only. To fly offline, copy the region to a separate directory.
+| Mode | Data loaded |
+|---|---|
+| `--headless` | Only Terrarium elevation PNGs from `elevation_url` |
+| `--unreal`, `--offscreen`, `--nullrhi` | Elevations plus imagery from `imagery_url`. Base textures load first, followed by higher resolution textures under the aircraft and near tile boundaries |
+| `--terrain-offline` | Only files from local caches and prepared maps |
+
+The core reads its own `.cache/terrain/` and the read-only `cache` directory specified in the JSON file. When a provider is configured, missing tiles download into the core's own cache. Use `--terrain-cache /path/to/tiles` to choose another directory. Use trusted providers because they receive the requested tile coordinates. Look for `TERRAIN` lines in `sim.log` to see the cache path, download counts and errors.
+
+At startup the core waits for the required elevations around the aircraft, usually 3 × 3 tiles. It moves the background download window as the aircraft flies. Elevations needed for collision checks have the highest priority. If a required tile is still loading, the simulation clock pauses. Once the tile arrives, integration resumes at the same time step. If all attempts to obtain a required elevation fail, the flight stops and the log identifies the tile. Imagery can arrive later without affecting force calculations.
+
+In `terrain.json`, `zoom` sets the elevation and base imagery level. The optional `imagery_zoom` limits detail near the aircraft. It defaults to `zoom + 2`, capped at 22. For a provider with one level, set `imagery_zoom` equal to `zoom`. Unreal uses a solid colour where imagery is missing. The engine makes no requests to map providers.
 
 ```bash
-cmake -S ../dynamic-terrain-headless -B ../dynamic-terrain-headless/build -DCMAKE_BUILD_TYPE=Release
-cmake --build ../dynamic-terrain-headless/build -j4
-../dynamic-terrain-headless/build/terrain-prepare ../xovium/shared/worlds/dynamic_terrain/terrain.json build/area --imagery
-./run.sh --terrain build/area/terrain.json --demo --headless --speed 0 --seconds 60
+# Repeat the flight offline after filling the cache
+./run.sh --terrain --terrain-offline --headless --demo --speed 0 --seconds 60
 ```
 
-`terrain-prepare` requires libcurl and a new output directory. Omit `--imagery` if you only need elevations. The tool uses local files by default. Pass `--fetch` to `terrain-prepare` to download missing tiles from the configured source.
+Use `terrain-prepare` from `dynamic-terrain-headless` to transfer a selected region to another computer. Its offline `terrain.json` files contain no URLs and cover only the prepared region.
 
 The core samples the height and triangle normal separately for each wheel. It computes suspension compression and damping along the normal, with friction and steering in the tangent plane. The parking brake stays on until arming. Each step checks six points on the airframe, including the nose, wingtips and tail. An airframe strike ends the flight with `airframe hit terrain` and the north/east coordinates. The model omits airframe bounce and structural damage.
 
@@ -63,7 +71,7 @@ In the log, `height` is the height of the centre of mass above the starting elev
 ### Dependencies and paths
 
 - The standalone demo requires CMake 3.20 or later, a C++20 compiler, Eigen 3 and Python 3.9 or later. It has been tested on Ubuntu 24.04 with GCC 13.
-- Dynamic Terrain requires pkg-config, libpng and json-c. On Ubuntu, install `pkg-config`, `libpng-dev` and `libjson-c-dev`.
+- On Ubuntu, Dynamic Terrain requires `pkg-config`, `libpng-dev`, `libjpeg-dev`, `libjson-c-dev` and `libcurl4-openssl-dev`.
 - For PX4, use a **PX4 v1.16** lockstep build that includes `bin/px4`, `etc/init.d-posix` and the MAVLink headers under `mavlink/common/mavlink.h`.
 - For graphics, install **Unreal Engine 5.6** for Linux with its build tools and Vulkan. The first build and shader compilation may take several minutes.
 
@@ -80,7 +88,9 @@ The default paths are `../xovium/px4/source/build/px4_sitl_default` and `../xovi
 
 | Flag | Purpose |
 |---|---|
-| `--terrain [FILE]` | Read terrain from the Xovium configuration or a custom `terrain.json` |
+| `--terrain [FILE]` | Stream terrain using the default configuration or a custom `terrain.json` |
+| `--terrain-cache DIR` | Set a separate directory for downloaded tiles |
+| `--terrain-offline` | Disable network requests for map data |
 | `--hz 250\|500\|1000` | Physics integration rate, 500 Hz by default |
 | `--speed 1` | Simulation speed relative to wall time. Use 0 to run as fast as possible |
 | `--seconds 75` | Flight duration in simulation time, rounded up to the next 4 ms boundary |
@@ -102,7 +112,7 @@ Run `./run.sh --help` for all options. Each session gets its own directory under
 - [PX4](src/px4.cpp) receives MAVLink `HIL_SENSOR`, `HIL_GPS` and `HIL_STATE_QUATERNION` messages and returns `HIL_ACTUATOR_CONTROLS`. Each 4 ms interval contains one, two or four physics steps. The core averages specific force and angular velocity over that interval and adds reproducible barometer and magnetometer noise. The process exits with an error if the connection drops.
 - [Unreal Engine](viewer/Source/XoviumView) reads the latest [pose](include/xovium/view.hpp) from a shared file mapped with `mmap`. If the reader is busy, the core skips that update without waiting. The core supplies the aircraft pose, control surface positions and propeller phase. The viewer can skip frames when the frame rate drops. This version sends no renderer feedback to the autopilot.
 
-With Dynamic Terrain enabled, a [separate thread](src/terrain_stream.cpp) publishes the mesh and available imagery to `pose.shm.terrain/` in the session directory. [XVT1 packets](include/xovium/terrain_frame.hpp) carry grid axes in metres and an array of local heights. The [UE client](viewer/Source/XoviumView/TerrainView.cpp) converts metres to centimetres, uses the same cell diagonal and loads one patch per frame. It disables collisions on the visual mesh. The display radius is limited to three tiles in each direction. The client reads cached imagery up to `zoom + 2` and uses a solid colour when images are missing. Headless mode skips the publishing thread. Version 2 of the pose channel occupies 128 bytes. Rebuild the viewer and core together.
+With Dynamic Terrain enabled, a [separate thread](src/terrain_stream.cpp) publishes the mesh and available imagery to `pose.shm.terrain/` in the session directory. [XVT1 packets](include/xovium/terrain_frame.hpp) carry grid axes in metres and an array of local heights. The [UE client](viewer/Source/XoviumView/TerrainView.cpp) converts metres to centimetres, uses the same cell diagonal and loads one patch per frame. It disables collisions on the visual mesh. The display radius is limited to three tiles in each direction. As imagery arrives, the client updates the material on the existing mesh. Headless mode skips the publishing thread. Version 2 of the pose channel occupies 128 bytes. Rebuild the viewer and core together.
 
 ## Build and test
 
@@ -110,6 +120,9 @@ With Dynamic Terrain enabled, a [separate thread](src/terrain_stream.cpp) publis
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
 cmake --build build -j4
 ctest --test-dir build --output-on-failure
+
+# Test downloads and HTTP failures locally on 127.0.0.1
+python3 tests/stream_http.py
 
 # Optional checks with PX4 and Unreal Engine installed
 python3 tests/system.py --px4

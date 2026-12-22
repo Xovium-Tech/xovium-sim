@@ -1,4 +1,4 @@
-"""SITL/UE-free end-to-end flight over generated, offline Terrarium tiles."""
+"""End-to-end flight over local and streamed Terrarium tiles, no external services."""
 import csv
 import json
 from pathlib import Path
@@ -80,6 +80,42 @@ with tempfile.TemporaryDirectory() as tmp:
     assert version == 'XVT1' and len(others) == 8
     assert {p.stem for p in tiles.glob('*.xvt')} == {center, *others}
     inspect_tile(tiles/(center+'.xvt'), rows[-1])
+
+    # A local XYZ source exercises the same downloader and atomic cache writes
+    # as a remote service, including prefetch over multiple tile boundaries.
+    streaming = json.loads(config.read_text())
+    source = (root/'cache'/'elevation'/'terrarium').as_uri()+'/{z}/{x}/{y}.png'
+    streaming.update(cache='read-only', elevation_url=source, imagery_url=source,
+                     imagery_extension='png', imagery_zoom=zoom)
+    live = root/'live.json'
+    live.write_text(json.dumps(streaming))
+    cache = root/'downloads'
+    auto = [*command[:-1], live, '--terrain-cache', cache]
+    cold = sp.run([*auto, '--terrain-offline'], capture_output=True, timeout=5)
+    assert cold.returncode == 1 and not cache.exists()
+    sp.run([*auto, '--csv', root/'auto.csv'], check=True, timeout=10)
+    assert (root/'auto.csv').read_bytes() == headless.read_bytes()
+    assert not (cache/'imagery').exists() and not (root/'read-only').exists()
+    dem = list((cache/'elevation').rglob('*.png'))
+    assert any(int(f.stem) <= mid-4 for f in dem), "no new elevation beyond startup window"
+    initial = next(f for f in dem if f.stem == str(mid) and f.parent.name == str(mid))
+    initial.write_bytes(b'broken PNG')
+    sp.run([*auto, '--view-file', root/'stream', '--csv', root/'stream.csv'], check=True, timeout=10)
+    assert (root/'stream.csv').read_bytes() == headless.read_bytes()
+    assert initial.read_bytes().startswith(b'\x89PNG')
+    assert any(int(f.stem) <= mid-4 for f in (cache/'imagery').rglob('*.png'))
+    packet = root/'stream.terrain'/(center+'.xvt')
+    assert struct.unpack_from('=I', packet.read_bytes(), 12) == (1,)
+    assert not list(cache.rglob('*.part.*'))
+    assert files == {f: f.stat().st_mtime_ns for f in (root/'cache').rglob('*')}
+    # Reopen the private cache after disconnecting the provider.
+    (root/'cache').rename(root/'disconnected')
+    sp.run([*auto, '--terrain-offline', '--csv', root/'offline.csv'], check=True, timeout=5)
+    assert (root/'offline.csv').read_bytes() == headless.read_bytes()
+    (root/'disconnected').rename(root/'cache')
+    # The configured source directory must never become the download target.
+    denied = sp.run([*auto[:-1], root/'read-only'/'nested'], capture_output=True, timeout=5)
+    assert denied.returncode == 1 and not (root/'read-only').exists()
 
     fill_cache(root, cliff=True)
     failed = sp.run(command, capture_output=True, timeout=8)

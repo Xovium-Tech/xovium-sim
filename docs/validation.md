@@ -45,3 +45,13 @@ A separate test at `35.7162542, −120.7615102` used `zoom = 15`, `radius = 2` a
 The built-in controller supplied deterministic trajectories for comparison. Separate checks for each PX4 instance covered takeoff confirmation, arming state, wheel contact and height above ground.
 
 The [offline tests](../tests/terrain.py) generate a synthetic slope, cross several XYZ tile boundaries, compare the triangle in the viewer packet against the CSV height and check that the simulation stops at a cliff. The [core tests](../tests/core.cpp) also cover rolling downhill below the local zero elevation and striking the surface with a wingtip. A build with terrain enabled and PX4 disabled passed CTest with AddressSanitizer and UndefinedBehaviorSanitizer, with leak detection disabled.
+
+## In-flight tile downloads
+
+The test started with an empty source directory at the default world coordinates, with `zoom = 15` and `radius = 1`. The two modes used separate caches. PX4 SITL controlled each flight for 75 seconds with physics at 1000 Hz.
+
+- In headless mode with an empty cache, the core fetched 9 required PNG files in 1.09 s. It then downloaded 16 PNGs in the background and 5 more when crossing from `5392/12899` to `5391/12899`. The cache contained 30 elevation files. No imagery directory was created.
+- With Unreal Vulkan, the two overlapping regions used 30 elevation PNGs and 12 imagery JPEGs at the base level. After testing refinement near tile boundaries, the cache held 64 additional level 17 JPEGs for the four nearest patches. The `XOVIUM_TERRAIN_TEXTURE` log confirmed that the viewer replaced the temporary material and updated the texture to 1024 × 1024 in flight.
+- The headless demo produced identical CSVs on a cold start and a repeat run with `--terrain-offline`. A separate comparison with Unreal using the default cache at 30, 60 and 120 FPS also produced byte-for-byte identical CSVs.
+
+The [local HTTP server test](../tests/stream_http.py) simulates an HTTP 503 response, a corrupt PNG with HTTP 200, delayed imagery and a missing required tile. With a warm cache, repeating the tested route generated no requests. Delayed imagery left the trajectory unchanged. When the starting elevation was unavailable, the core exited with an error before publishing any state.

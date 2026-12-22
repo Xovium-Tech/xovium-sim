@@ -2,6 +2,7 @@
 #include "xovium/terrain_frame.hpp"
 
 #include "Engine/Texture2D.h"
+#include "HAL/FileManager.h"
 #include "ImageCore.h"
 #include "ImageUtils.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -74,6 +75,17 @@ bool AXoviumViewMode::LoadTile(const FString& Name)
     auto* Base = LoadObject<UMaterialInterface>(nullptr, Texture ?
         TEXT("/Game/M_Terrain.M_Terrain") : TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
     if (!Base) return false;
+    if (Header.image_side < 4) TerrainPacketSizes.Add(Name, Bytes.Num());
+    else TerrainPacketSizes.Remove(Name);
+    if (auto* Existing = TerrainTiles.Find(Name))
+    {
+        if (!Texture) return false;
+        auto* Paint = UMaterialInstanceDynamic::Create(Base, Existing->Get());
+        Paint->SetTextureParameterValue(TEXT("TerrainTexture"), Texture);
+        (*Existing)->SetMaterial(0, Paint);
+        UE_LOG(LogTemp, Display, TEXT("XOVIUM_TERRAIN_TEXTURE %s texture=%d"), *Name, Texture->GetSizeX());
+        return true;
+    }
 
     // Display the core's grid verbatim. NE--SW diagonal, UE clockwise winding.
     TArray<FVector> P, N;
@@ -144,16 +156,30 @@ void AXoviumViewMode::RefreshTerrain()
             {
                 if (!TerrainIndex.Contains(It.Key()))
                 {
+                    TerrainPacketSizes.Remove(It.Key());
+                    ReadyImages.Remove(It.Key());
                     It.Value()->DestroyComponent();
                     It.RemoveCurrent();
                 }
+            }
+            // Atomically replaced packets can add a missing base texture or
+            // refine the tile under the aircraft without a change of position.
+            for (const auto& Packet : TerrainPacketSizes)
+            {
+                const int64 Size = IFileManager::Get().FileSize(*(TerrainDirectory / (Packet.Key+TEXT(".xvt"))));
+                if (Size > 0 && Size != Packet.Value) ReadyImages.Add(Packet.Key);
             }
         }
     }
     // At most one mesh upload per frame, starting under the aircraft.
     for (const auto& Key : TerrainIndex)
     {
-        if (TerrainTiles.Contains(Key)) continue;
+        if (TerrainTiles.Contains(Key))
+        {
+            if (!ReadyImages.Remove(Key)) continue;
+            LoadTile(Key);
+            break;
+        }
         if (LoadTile(Key) && TerrainIndex.Num() == TerrainTiles.Num())
             UE_LOG(LogTemp, Display, TEXT("XOVIUM_TERRAIN_READY center=%s tiles=%d"),
                    *TerrainIndex[0], TerrainTiles.Num());
