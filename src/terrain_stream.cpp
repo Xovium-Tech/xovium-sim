@@ -2,8 +2,10 @@
 #include "xovium/terrain_frame.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <set>
 #include <vector>
 
@@ -15,15 +17,17 @@ static_assert(Grid::side == tile_side);
 
 std::string name(Key k) { return std::to_string(k.x) + "_" + std::to_string(k.y); }
 
-std::vector<fs::path> imagery(World& world, Key k, std::uint32_t& side) {
+std::vector<fs::path> imagery(World& world, Key k, std::uint32_t& side, std::uint32_t previous) {
     const int zoom = world.config().zoom;
-    for (int extra = std::min(2, 22-zoom); extra >= 0; --extra) {
+    const int limit = world.config().imagery_zoom ? world.config().imagery_zoom : std::min(zoom+2,22);
+    for (int extra = limit-zoom; extra >= 0; --extra) {
         const int n = 1 << extra;
+        if (std::uint32_t(n) <= previous) break;
         std::vector<fs::path> paths;
-        for (int y=0; y<n; ++y) for (int x=0; x<n; ++x) {
-            auto path = world.imagery({k.x*n+x, k.y*n+y}, zoom+extra);
-            if (!path.empty() && fs::file_size(path) > 0 && fs::file_size(path) <= 1024*1024)
-                paths.push_back(path);
+        for (int i=0; i<n*n; ++i) {
+            auto path = world.imagery({k.x*n+i%n, k.y*n+i/n}, zoom+extra);
+            if (path.empty()) break;
+            paths.push_back(path);
         }
         if (int(paths.size()) == n*n) {
             side = n;
@@ -33,13 +37,11 @@ std::vector<fs::path> imagery(World& world, Key k, std::uint32_t& side) {
     return {};
 }
 
-void write_grid(const fs::path& dir, World& reader, const Grid& grid, double datum) {
+void write_grid(const fs::path& dir, const Grid& grid, double datum,
+                const std::vector<fs::path>& images, std::uint32_t side) {
     const auto file = dir / (name(grid.key) + ".xvt");
     const auto tmp = dir / "tile.tmp";
-    TileHeader header{tile_version, grid.key.x, grid.key.y, 0};
-    std::vector<fs::path> images;
-    try { images = imagery(reader, grid.key, header.image_side); }
-    catch (const fs::filesystem_error& e) { std::cerr << "Terrain imagery: " << e.what() << '\n'; }
+    TileHeader header{tile_version, grid.key.x, grid.key.y, side};
     std::ofstream out;
     out.exceptions(std::ios::failbit | std::ios::badbit);
     out.open(tmp, std::ios::binary);
@@ -81,9 +83,9 @@ TerrainStream::~TerrainStream() {
     // jthread joins before the mailbox or the world can be destroyed.
 }
 
-void TerrainStream::update(double n, double e) {
+void TerrainStream::update(double n, double e, bool refresh) {
     const Key key = world_.key(n,e);
-    if (key == last_) return;
+    if (key == last_ && !refresh) return;
     auto grid = world_.grid(key);
     {
         std::lock_guard lock(mutex_);
@@ -94,17 +96,28 @@ void TerrainStream::update(double n, double e) {
 }
 
 void TerrainStream::run(std::stop_token stop) try {
-    World reader(world_.config()); // independent LRU for the surrounding tiles
+    using namespace std::chrono_literals;
+    auto reader = world_.viewer(); // passive reader, no second network queue
     const int radius = std::min(reader.config().radius, 3);
     std::set<Key> active;
+    std::map<Key, std::uint32_t> resolution;
+    std::shared_ptr<const Grid> center;
+    bool refresh = false;
+    std::optional<std::chrono::steady_clock::time_point> finish_by;
     for (;;) {
-        std::shared_ptr<const Grid> center;
         {
             std::unique_lock lock(mutex_);
-            wake_.wait(lock, [&] { return pending_ || stop.stop_requested(); });
-            if (!pending_) return;
-            center = std::move(pending_);
+            if (refresh) wake_.wait_for(lock, 100ms, [&] { return bool(pending_); });
+            else wake_.wait(lock, [&] { return pending_ || stop.stop_requested(); });
+            if (!pending_ && stop.stop_requested() && !refresh) return;
+            if (pending_) center = std::move(pending_);
         }
+        // Unpaced flights may finish before the last local transfers. Bound
+        // the drain at shutdown so an unavailable imagery server cannot hang exit.
+        if (stop.stop_requested() && !finish_by) finish_by = std::chrono::steady_clock::now() + 1500ms;
+        // Check before reading files: a batch finishing during this pass
+        // needs one more scan, even if the aircraft hasn't changed tiles.
+        refresh = world_.loading() && (!finish_by || std::chrono::steady_clock::now() < *finish_by);
         std::set<Key> next;
         std::ofstream manifest;
         manifest.exceptions(std::ios::failbit | std::ios::badbit);
@@ -114,14 +127,23 @@ void TerrainStream::run(std::stop_token stop) try {
             for (int y=-r; y<=r; ++y) for (int x=-r; x<=r; ++x) {
                 if (std::max(std::abs(x),std::abs(y)) != r) continue;
                 const Key k{center->key.x+x, center->key.y+y};
-                if (!active.contains(k)) {
-                    try {
-                        auto grid = r == 0 ? center : reader.grid(k);
-                        write_grid(dir_, reader, *grid, world_.datum());
-                    } catch (const std::exception& e) {
-                        std::cerr << "Terrain viewer " << name(k) << ": " << e.what() << '\n';
-                        continue;
+                const bool published = active.contains(k);
+                try {
+                    // A late base texture or a complete higher-resolution
+                    // mosaic can replace the material while the grid stays fixed.
+                    const auto previous = published ? resolution.at(k) : 0U;
+                    if (!previous || r <= 1) {
+                        std::uint32_t side = 0;
+                        const auto images = imagery(reader, k, side, previous);
+                        if (!published || side) {
+                            auto grid = r == 0 ? center : reader.grid(k);
+                            write_grid(dir_, *grid, world_.datum(), images, side);
+                            resolution[k] = side;
+                        }
                     }
+                } catch (const std::exception& e) {
+                    if (!refresh) std::cerr << "Terrain viewer " << name(k) << ": " << e.what() << '\n';
+                    if (!published) continue;
                 }
                 next.insert(k);
                 manifest << name(k) << '\n';
@@ -129,7 +151,10 @@ void TerrainStream::run(std::stop_token stop) try {
         }
         manifest.close();
         fs::rename(dir_/"index.tmp", dir_/"index");
-        for (auto k : active) if (!next.contains(k)) fs::remove(dir_/(name(k)+".xvt"));
+        for (auto k : active) if (!next.contains(k)) {
+            fs::remove(dir_/(name(k)+".xvt"));
+            resolution.erase(k);
+        }
         active = std::move(next);
     }
 } catch (const std::exception& e) {

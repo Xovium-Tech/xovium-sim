@@ -27,8 +27,8 @@ void interrupt(int) { stop = 1; }
 struct Options {
     int hz = 500, instance = 0;
     double seconds = 0, speed = 1;
-    bool px4 = false;
-    std::string csv, view, terrain;
+    bool px4 = false, terrain_offline = false;
+    std::string csv, view, terrain, terrain_cache;
     xovium::Environment env;
 };
 
@@ -58,6 +58,11 @@ Options parse(int argc, char** argv) {
         else if (arg == "--instance") o.instance = number<int>(next());
         else if (arg == "--csv") o.csv = next();
         else if (arg == "--view-file") o.view = next();
+        else if (arg == "--terrain-offline") o.terrain_offline = true;
+        else if (arg == "--terrain-cache") {
+            o.terrain_cache = next();
+            if (o.terrain_cache.empty()) throw std::invalid_argument("missing terrain cache path");
+        }
         else if (arg == "--terrain") {
             o.terrain = next();
             if (o.terrain.empty()) throw std::invalid_argument("missing terrain.json path");
@@ -67,10 +72,13 @@ Options parse(int argc, char** argv) {
         } else if (arg == "--help") {
             std::cout << "xovium-sim [--demo | --px4] [--instance 0..254] [--hz 250|500|1000]\n"
                          "  [--wind north east down] [--csv PATH] [--view-file NEW_PATH] [--terrain terrain.json]\n"
+                         "  [--terrain-cache DIRECTORY] [--terrain-offline]\n"
                          "  [--seconds N (0 continuous)] [--speed N (0 unpaced)]\n";
             std::exit(0);
         } else throw std::invalid_argument("unknown option: " + arg);
     }
+    if (o.terrain.empty() && (o.terrain_offline || !o.terrain_cache.empty()))
+        throw std::invalid_argument("terrain cache options require --terrain");
     if (o.px4 && demo_requested) throw std::invalid_argument("select one controller");
     if (o.instance < 0 || o.instance > 254 || o.seconds < 0 || o.seconds > 86400 ||
         o.speed < 0 || o.speed > 1000 || (o.speed > 0 && o.speed < .01))
@@ -110,10 +118,19 @@ void record(std::ostream& out, const xovium::Cessna& aircraft) {
 int main(int argc, char** argv) try {
     using namespace xovium;
     auto options = parse(argc, argv);
+    std::signal(SIGINT, interrupt);
+    std::signal(SIGTERM, interrupt);
 #ifdef XOVIUM_TERRAIN
     std::unique_ptr<dynamic_terrain::World> world;
     if (!options.terrain.empty()) {
-        world = std::make_unique<dynamic_terrain::World>(dynamic_terrain::load_config(options.terrain));
+        dynamic_terrain::StreamOptions stream;
+        if (!options.terrain_cache.empty()) stream.cache = options.terrain_cache;
+        stream.offline = options.terrain_offline;
+        stream.imagery = !options.view.empty();
+        stream.interrupted = [] { return stop != 0; };
+        std::cout << "TERRAIN " << (stream.offline ? "offline" : "auto")
+                  << (stream.imagery ? " DEM+IMG" : " DEM") << " cache=" << stream.cache << std::endl;
+        world = std::make_unique<dynamic_terrain::World>(dynamic_terrain::load_config(options.terrain), stream);
         const auto& cfg = world->config();
         options.env.latitude_deg = cfg.latitude;
         options.env.longitude_deg = cfg.longitude;
@@ -129,8 +146,6 @@ int main(int argc, char** argv) try {
     if (!options.terrain.empty()) throw std::runtime_error("rebuild with dynamic-terrain-headless to use --terrain");
 #endif
     Cessna plane(options.hz, options.env);
-    std::signal(SIGINT, interrupt);
-    std::signal(SIGTERM, interrupt);
     std::ofstream csv;
     if (!options.csv.empty()) {
         if (std::filesystem::exists(options.csv))
@@ -176,9 +191,19 @@ int main(int argc, char** argv) try {
 #endif
             input = demo(plane);
         if (!plane.time_us()) epoch = Clock::now();
+#ifdef XOVIUM_TERRAIN
+        const double before = world ? world->wait_seconds() : 0.;
+#endif
         plane.advance(input);
 #ifdef XOVIUM_TERRAIN
-        if (tiles) tiles->update(plane.state().position.x(), plane.state().position.y());
+        if (world) {
+            const auto& p = plane.state().position;
+            const bool changed = world->follow(p.x(), p.y());
+            if (tiles) tiles->update(p.x(), p.y(), changed);
+            // Don't replay a burst of catch-up steps after a mandatory DEM miss.
+            const auto wait = std::chrono::duration<double>(world->wait_seconds() - before);
+            epoch += std::chrono::duration_cast<Clock::duration>(wait);
+        }
 #endif
         if (viewer.connected()) publish(viewer, plane);
         if (csv.is_open()) record(csv, plane);
