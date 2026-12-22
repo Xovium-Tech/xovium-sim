@@ -72,5 +72,10 @@ if(BUILD_TESTING)
     if(TARGET DynamicTerrain::Headless)
         add_test(NAME terrain_flight COMMAND Python3::Interpreter
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/terrain.py" $<TARGET_FILE:xovium-sim>)
+        if(XOVIUM_LOOPBACK_TESTS)
+            add_test(NAME terrain_http COMMAND Python3::Interpreter
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/stream_http.py" $<TARGET_FILE:xovium-sim>)
+            set_tests_properties(terrain_http PROPERTIES TIMEOUT 90)
+        endif()
     endif()
 endif()

@@ -132,7 +132,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
 cmake --build build -j4
 ctest --test-dir build --output-on-failure
 
-# Test downloads and HTTP failures locally on 127.0.0.1
+# Run the CTest HTTP check separately on 127.0.0.1
 python3 tests/stream_http.py
 
 # Optional checks with PX4 and Unreal Engine installed
@@ -142,6 +142,7 @@ python3 tests/restart_sitl.py
 python3 tests/system.py --unreal
 python3 tests/system.py --px4 --unreal
 python3 tests/system.py --terrain --px4
+python3 tests/system.py --px4 --synthetic-terrain
 python3 tests/system.py --terrain --px4 --unreal
 ```
 
@@ -166,6 +167,14 @@ python3 tools/validate.py --flight simulation.csv --reference measurements.csv \
 ```
 
 The [method and CSV format](docs/validation.md#numerical-references-and-csv-import) cover time alignment, units and limitations. The script writes Markdown, SVG and JSON files locally.
+
+## Automated checks
+
+[GitHub Actions](https://github.com/Xovium-Tech/xovium-sim/actions/workflows/ci.yml) runs GCC and Clang in Release mode and with ASan + UBSan on each push and pull request. Each job summary includes CTest results and a table of errors. Artifacts retain the JUnit XML, CTest log and report with plots for 30 days.
+
+The [nightly workflow](https://github.com/Xovium-Tech/xovium-sim/actions/workflows/nightly.yml) runs at 02:23 UTC and also supports manual dispatch. It builds PX4 v1.16.0, tests the terrain library, flies two 75-second scenarios and interrupts its own SITL process on the ground and in flight. The synthetic map test makes no requests to tile providers.
+
+The optional Unreal job on `main` requires a trusted Linux x64 runner labelled `xovium-ue` with Vulkan, UE 5.6, PX4, CMake, Ninja and the build dependencies. Set `UE_ROOT` and `PX4_BUILD` on that runner and `XOVIUM_UNREAL_NIGHTLY=true` in the repository variables. The job is disabled by default. It compares CSVs at 30, 60 and 120 FPS and tests a flight with PX4. Pull request checks run on GitHub-hosted runners.
 
 ## Prototype limitations
 

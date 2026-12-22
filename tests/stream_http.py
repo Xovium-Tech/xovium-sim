@@ -5,12 +5,13 @@ import json
 from pathlib import Path
 import struct
 import subprocess as sp
+import sys
 import tempfile
 import threading
 import time
 import zlib
 
-BINARY = Path(__file__).resolve().parents[1] / 'build/xovium-sim'
+BINARY = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(__file__).resolve().parents[1] / 'build/xovium-sim'
 Z = 20
 MID = 2 ** (Z-1)
 START = f'/dem/{Z}/{MID}/{MID}.png'

@@ -1,0 +1,20 @@
+name: Prepare the Xovium Sim build
+description: Install build dependencies on hosted Linux and check out the pinned terrain library.
+runs:
+  using: composite
+  steps:
+    - name: Install Linux build dependencies
+      if: runner.environment == 'github-hosted'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends build-essential clang libclang-rt-dev \
+          cmake ninja-build python3 pkg-config libeigen3-dev libpng-dev libjpeg-dev \
+          libjson-c-dev libcurl4-openssl-dev
+    - name: Check out Dynamic Terrain Headless
+      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      with:
+        repository: Xovium-Tech/dynamic-terrain-headless
+        ref: 84e37e15ec606e9b75869ce2ca7b5f90fd37bb1d
+        path: deps/terrain
+        persist-credentials: false

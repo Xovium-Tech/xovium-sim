@@ -1,0 +1,100 @@
+name: Nightly integrations
+
+on:
+  schedule:
+    - cron: '23 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  sitl:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      PX4_BUILD: ${{ github.workspace }}/deps/px4/build/px4_sitl_default
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+      - name: Check out PX4 SITL v1.16.0
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: PX4/PX4-Autopilot
+          ref: v1.16.0
+          submodules: recursive
+          path: deps/px4
+          persist-credentials: false
+      - name: Build the lockstep autopilot
+        run: |
+          test "$(git -C deps/px4 rev-parse HEAD)" = 6ea3539157ca358c70a515878b77077af7d4611d
+          sudo apt-get install -y --no-install-recommends python3-venv python3-dev bc rsync \
+            libxml2-utils libssl-dev zip unzip file
+          python3 -m venv "$RUNNER_TEMP/px4-env"
+          source "$RUNNER_TEMP/px4-env/bin/activate"
+          python -m pip install -r deps/px4/Tools/setup/requirements.txt pymavlink==2.4.49 'numpy<2' empy==3.3.4
+          cmake -S deps/px4 -B "$PX4_BUILD" -G Ninja -DCONFIG=px4_sitl_default \
+            -DPYTHON_EXECUTABLE="$VIRTUAL_ENV/bin/python"
+          cmake --build "$PX4_BUILD" --target px4 --parallel 3
+      - name: Run native CTest and check the terrain library independently
+        run: |
+          cmake -S deps/terrain -B terrain-build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build terrain-build --parallel 3
+          ctest --test-dir terrain-build --output-on-failure --no-tests=error --output-junit "$PWD/terrain.xml"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPX4_BUILD="$PX4_BUILD" \
+            -DDYNAMIC_TERRAIN_ROOT="$PWD/deps/terrain"
+          cmake --build build --parallel 3
+          ctest --test-dir build --output-on-failure --no-tests=error --output-junit "$PWD/results.xml"
+      - name: Fly on a runway and over an offline DEM, then inject two SITL failures
+        run: |
+          python3 tests/system.py --px4 | tee flight.log
+          python3 tests/system.py --px4 --synthetic-terrain | tee -a flight.log
+          python3 tests/restart_sitl.py | tee -a flight.log
+          grep '^PASS' flight.log >> "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - name: Publish SITL results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nightly-px4
+          retention-days: 30
+          path: |
+            flight.log
+            terrain.xml
+            results.xml
+            build/validation/
+            runs/*/sim.log
+            runs/*/px4.log
+
+  unreal:
+    if: github.ref == 'refs/heads/main' && vars.XOVIUM_UNREAL_NIGHTLY == 'true'
+    runs-on: [self-hosted, linux, x64, xovium-ue]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+      - name: Build the viewer and compare 30, 60 and 120 FPS with headless
+        shell: bash
+        run: |
+          test -x "$UE_ROOT/Engine/Binaries/Linux/UnrealEditor"
+          test -x "$PX4_BUILD/bin/px4"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPX4_BUILD="$PX4_BUILD" \
+            -DDYNAMIC_TERRAIN_ROOT="$PWD/deps/terrain"
+          cmake --build build --target xovium-sim --parallel 4
+          tools/build-view.sh
+          python3 tests/system.py --px4 --unreal --synthetic-terrain | tee viewer.log
+          grep '^PASS' viewer.log >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish viewer checks
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nightly-unreal
+          retention-days: 30
+          path: viewer.log

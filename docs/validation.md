@@ -83,3 +83,19 @@ Each CSV needs a `time_us` column in whole microseconds and at least one measure
 Each file must have at least two rows with strictly increasing timestamps. The script linearly interpolates model values at the reference timestamps and rejects extrapolation, duplicate timestamps and non-numeric values. Without `--channels`, it compares all supported channels shared by the files. Split recordings at gaps before comparing continuous intervals. Use `--conditions` to describe the data source, mass, wind, control mode and manoeuvre. CSV comparison leaves model parameters unchanged and does not replay pilot inputs.
 
 Each error is the simulated value minus the reference value. All samples have equal weight. The report lists sample count, RMSE, signed mean error and peak absolute error for each channel. External CSV comparisons have no pass or fail verdict. Measurement files stay local.
+
+## Integration results
+
+The local Ubuntu 24.04 run used PX4 v1.16.0 at revision `6ea3539`, Dynamic Terrain Headless `84e37e1` and UE 5.6.1 with Vulkan. Heights in the table are relative to the surface under the centre of mass. The synthetic map rose one metre to the north per tile at zoom level 15. The test used no external map providers.
+
+| Scenario | Observation |
+|---|---|
+| PX4 on the runway, 1000 Hz, 75 s | 31.48–31.85 m AGL over the final 20 s |
+| PX4 over the test terrain, 1000 Hz, 75 s | 31.41–31.59 m AGL over the final 20 s |
+| PX4 and Unreal over the same terrain, 1000 Hz, 75 s | 31.36–31.53 m AGL over the final 20 s |
+| Demo over the test terrain, 500 Hz, 14 s | At 30, 60 and 120 FPS each CSV matched the headless run byte for byte |
+| SITL process stopped on the ground | A second process connected to the same core. The CSV contained 1,251 samples over 5 s at 4 ms intervals |
+| SITL stopped in flight | The new SITL connected while disarmed. The simulation stayed paused without another takeoff request |
+| Test MAVLink client | After an airborne disconnect, four disarmed packets left the pose unchanged. An armed command resumed integration at the 5.004 s step |
+
+The last scenario verifies the protocol for resuming control. It does not establish that a restarted PX4 can recover navigation and flight control on its own at an arbitrary point in flight.

@@ -2,6 +2,7 @@
 import argparse
 import csv
 import hashlib
+import json
 import signal
 from pathlib import Path
 import re
@@ -90,8 +91,10 @@ if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--unreal', action='store_true')
     p.add_argument('--px4', action='store_true')
-    p.add_argument('--terrain', nargs='?', type=Path, metavar='FILE',
-                   const=ROOT.parent/'xovium/shared/worlds/dynamic_terrain/terrain.json')
+    terrain = p.add_mutually_exclusive_group()
+    terrain.add_argument('--terrain', nargs='?', type=Path, metavar='FILE',
+                         const=ROOT.parent/'xovium/shared/worlds/dynamic_terrain/terrain.json')
+    terrain.add_argument('--synthetic-terrain', action='store_true', help='use a local sloped DEM without tile services')
     p.add_argument('--screenshot', type=Path, help='save a PNG from the PX4 and Unreal test')
     args = p.parse_args()
     if args.screenshot and not (args.px4 and args.unreal):
@@ -99,6 +102,13 @@ if __name__ == '__main__':
     if not (args.px4 or args.unreal):
         p.error("choose --unreal or --px4 or both")
     with tempfile.TemporaryDirectory() as path:
+        if args.synthetic_terrain:
+            from tiles import fill_cache
+            origin = dict(latitude=47.397742, longitude=8.545594)
+            fill_cache(Path(path), zoom=15, **origin)
+            args.terrain = Path(path)/'terrain.json'
+            args.terrain.write_text(json.dumps(dict(schema=1, origin=dict(**origin, altitude=489.4),
+                                                    cache='cache', zoom=15, radius=1)))
         if args.unreal:
             view_parity(Path(path), args.terrain)
         if args.px4:

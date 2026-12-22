@@ -1,0 +1,92 @@
+name: Physics and integrations
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sim-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.compiler }} / ${{ matrix.mode }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [g++, clang++]
+        mode: [release, sanitizers]
+    env:
+      CXX: ${{ matrix.compiler }}
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+      - name: Check out MAVLink 2 C headers
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: mavlink/c_library_v2
+          ref: 15be055e2cf48cc707555fc7bd16bfc676d2adff
+          path: deps/mavlink
+          persist-credentials: false
+      - name: Build C++20 with terrain and the PX4 bridge
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          type=Release
+          flags=""
+          if [[ "$MODE" == sanitizers ]]; then
+            type=RelWithDebInfo
+            flags="-fsanitize=address,undefined -fno-omit-frame-pointer"
+          fi
+          test -f deps/terrain/CMakeLists.txt
+          test -f deps/mavlink/common/mavlink.h
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE="$type" -DCMAKE_CXX_FLAGS="$flags" \
+            -DDYNAMIC_TERRAIN_ROOT="$PWD/deps/terrain" -DMAVLINK_INCLUDE_DIR="$PWD/deps/mavlink" \
+            -DBUILD_TESTING=ON -DXOVIUM_LOOPBACK_TESTS=ON
+          cmake --build build --parallel 2
+      - name: Run numerical, TCP, HTTP and flight tests
+        run: |
+          ctest --test-dir build --output-on-failure --no-tests=error --parallel 2 \
+            --output-junit "$PWD/build/results.xml"
+      - name: Publish test and error tables in the job summary
+        if: always()
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          xml = Path('build/results.xml')
+          if xml.is_file():
+              print('### CTest\n\n| Test | Result | Seconds |\n|:--|:--|--:|')
+              for case in ET.parse(xml).iter('testcase'):
+                  result = 'PASS'
+                  if case.find('failure') is not None or case.find('error') is not None:
+                      result = 'FAIL'
+                  elif case.find('skipped') is not None or case.get('status') in ('disabled', 'notrun'):
+                      result = 'SKIP'
+                  print('|', case.get('name'), '|', result, '|', case.get('time'), '|')
+          report = Path('build/validation/README.md')
+          if report.is_file():
+              print('\n### Numerical residuals\n')
+              print('\n'.join(line for line in report.read_text().splitlines() if line.startswith('|')))
+          PY
+      - name: Upload JUnit, diagnostics and the numerical report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: validation-${{ matrix.compiler }}-${{ matrix.mode }}
+          retention-days: 30
+          path: |
+            build/results.xml
+            build/Testing/Temporary/LastTest.log
+            build/validation/
