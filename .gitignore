@@ -1,0 +1,11 @@
+/build*/
+/runs/
+/.cache/
+/viewer/Binaries/
+/viewer/DerivedDataCache/
+/viewer/Intermediate/
+/viewer/Saved/
+/viewer/Content/*.json
+__pycache__/
+*.pyc
+/*.csv
