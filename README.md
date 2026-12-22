@@ -23,6 +23,17 @@ Without `--seconds`, the flight continues until you press Ctrl+C. To try the vie
 
 `--px4` starts SITL with the motor off. Add `--takeoff` for automatic takeoff. The script waits for a valid global position, requests a standard takeoff and checks that the aircraft climbs. It never forces arming. For a standalone test without a radio or ground station, the script sets `COM_RC_IN_MODE=4` and `NAV_DLL_ACT=0` only on the local SITL instance.
 
+## PX4 reconnection
+
+If TCP closes, a transfer fails or five seconds pass without a valid actuator command, the core logs `PX4 DISCONNECTED` and keeps listening on `127.0.0.1` at TCP port `4560 + instance`. It preserves the aircraft state, Unreal pose, terrain and open CSV file. Simulation time stops until the connection returns. Unreal displays `WAITING`. Press Ctrl+C to stop waiting.
+
+- `./run.sh --px4` automatically restarts only the SITL process it launched. The delay between failed attempts grows from 0.5 to 5 seconds. Each attempt has a separate working directory within the session and appends output to the same `px4.log`.
+- If you run `build/xovium-sim --px4` directly, restart the external SITL with the same instance number. Each connection has 30 seconds to establish lockstep. After a timeout, the core waits for another connection.
+- On each new connection the core resets its MAVLink parser and sends fresh sensor data. It accepts only commands stamped for the current exchange. After `PX4 LOCKSTEP 250 Hz`, simulation resumes at the next 4 ms step without speeding up to catch up with wall time.
+- A SITL restart can change the state estimate and flight mode. If an armed aircraft was airborne and the new PX4 instance is disarmed, the core logs `PX4 HOLD airborne`. It keeps exchanging sensor data and holds the aircraft pose until a command arrives with the `ARMED` flag. The launcher never rearms automatically or repeats a takeoff request. If the pilot cannot regain control, press Ctrl+C to end the session.
+
+A connection without lockstep, invalid actuator values and airframe collisions with terrain remain fatal errors. Reconnecting cannot resolve them.
+
 ## Fly over Dynamic Terrain
 
 Place the separate `dynamic-terrain-headless` repository next to `xovium-sim`. CMake builds the library from source alongside the simulator. For a different layout, run `cmake -S . -B build -DDYNAMIC_TERRAIN_ROOT=/path/to/dynamic-terrain-headless`. Use `-DXOVIUM_TERRAIN=OFF` to build with only the flat runway.
@@ -109,7 +120,7 @@ Run `./run.sh --help` for all options. Each session gets its own directory under
 
 - The [aircraft model](models/cessna.xovmodel) contains the original RC Cessna geometry. The [converter](tools/model.py) expresses link masses and inertia tensors in a common frame, then computes the centre of mass and ground contact points. It also prepares the geometry for the Unreal build. The supported Cessna v1 model uses fixed link positions for inertia calculations.
 - The [physics core](src/physics.cpp) integrates six degrees of freedom using the midpoint method. A unit quaternion maps forward-right-down (FRD) coordinates to north-east-down (NED). State uses SI units and refers to the centre of mass. Aerodynamics and the pitot tube share wind and air density. The landing gear has three sprung contact points with damping and friction.
-- [PX4](src/px4.cpp) receives MAVLink `HIL_SENSOR`, `HIL_GPS` and `HIL_STATE_QUATERNION` messages and returns `HIL_ACTUATOR_CONTROLS`. Each 4 ms interval contains one, two or four physics steps. The core averages specific force and angular velocity over that interval and adds reproducible barometer and magnetometer noise. The process exits with an error if the connection drops.
+- [PX4](src/px4.cpp) receives MAVLink `HIL_SENSOR`, `HIL_GPS` and `HIL_STATE_QUATERNION` messages and returns `HIL_ACTUATOR_CONTROLS`. Each 4 ms interval contains one, two or four physics steps. The core averages specific force and angular velocity over that interval and adds reproducible barometer and magnetometer noise. If TCP disconnects, simulation time stops until [PX4 reconnects](#px4-reconnection).
 - [Unreal Engine](viewer/Source/XoviumView) reads the latest [pose](include/xovium/view.hpp) from a shared file mapped with `mmap`. If the reader is busy, the core skips that update without waiting. The core supplies the aircraft pose, control surface positions and propeller phase. The viewer can skip frames when the frame rate drops. This version sends no renderer feedback to the autopilot.
 
 With Dynamic Terrain enabled, a [separate thread](src/terrain_stream.cpp) publishes the mesh and available imagery to `pose.shm.terrain/` in the session directory. [XVT1 packets](include/xovium/terrain_frame.hpp) carry grid axes in metres and an array of local heights. The [UE client](viewer/Source/XoviumView/TerrainView.cpp) converts metres to centimetres, uses the same cell diagonal and loads one patch per frame. It disables collisions on the visual mesh. The display radius is limited to three tiles in each direction. As imagery arrives, the client updates the material on the existing mesh. Headless mode skips the publishing thread. Version 2 of the pose channel occupies 128 bytes. Rebuild the viewer and core together.
@@ -126,12 +137,15 @@ python3 tests/stream_http.py
 
 # Optional checks with PX4 and Unreal Engine installed
 python3 tests/system.py --px4
+python3 tests/restart_sitl.py
 ./tools/build-view.sh
 python3 tests/system.py --unreal
 python3 tests/system.py --px4 --unreal
 python3 tests/system.py --terrain --px4
 python3 tests/system.py --terrain --px4 --unreal
 ```
+
+With MAVLink available, `px4_reconnect` tests disconnects, timeouts, preservation of the aircraft pose and resumption of control. Use `-DXOVIUM_LOOPBACK_TESTS=OFF` in build environments without local sockets. A separate test, `tests/restart_sitl.py`, stops its own PX4 SITL process on the ground and in flight to verify recovery.
 
 For a separate build without MAVLink headers, use `-DXOVIUM_PX4=OFF` and a different build directory. The default build also supports demo flights when those headers are missing. The physics library is available as the `xovium_core` CMake target. Running `build/xovium-sim --px4` directly waits for an external connection. Use `run.sh` to start both processes automatically.
 

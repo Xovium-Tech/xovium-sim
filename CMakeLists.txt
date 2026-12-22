@@ -50,12 +50,18 @@ foreach(target xovium_core xovium-sim)
 endforeach()
 
 include(CTest)
+option(XOVIUM_LOOPBACK_TESTS "Run local TCP and HTTP integration tests" ON)
 if(BUILD_TESTING)
     add_executable(core_tests tests/core.cpp)
     target_link_libraries(core_tests PRIVATE xovium_core)
     add_test(NAME physics COMMAND core_tests)
     add_test(NAME integration COMMAND Python3::Interpreter
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration.py" $<TARGET_FILE:xovium-sim>)
+    if(XOVIUM_LOOPBACK_TESTS AND XOVIUM_PX4 AND MAVLINK_INCLUDE_DIR)
+        add_test(NAME px4_reconnect COMMAND Python3::Interpreter
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/px4_link.py" $<TARGET_FILE:xovium-sim>)
+        set_tests_properties(px4_reconnect PROPERTIES TIMEOUT 45)
+    endif()
     if(TARGET DynamicTerrain::Headless)
         add_test(NAME terrain_flight COMMAND Python3::Interpreter
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/terrain.py" $<TARGET_FILE:xovium-sim>)

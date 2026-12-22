@@ -176,7 +176,7 @@ int main(int argc, char** argv) try {
               << (options.px4 ? "PX4" : "demo") << std::endl;
 #ifdef XOVIUM_PX4
     std::unique_ptr<Px4> link;
-    if (options.px4) link = std::make_unique<Px4>(options.instance);
+    if (options.px4) link = std::make_unique<Px4>(options.instance, [] { return stop != 0; });
 #else
     if (options.px4) throw std::runtime_error("rebuild with PX4 MAVLink headers to use --px4");
 #endif
@@ -186,8 +186,17 @@ int main(int argc, char** argv) try {
     while (!stop && (!end || plane.time_us() < end)) {
         Controls input;
 #ifdef XOVIUM_PX4
-        if (link) input = link->exchange(plane);
-        else
+        if (link) {
+            const auto previous = link->session();
+            const auto controls = link->exchange(plane);
+            if (!controls || stop) break;
+            input = *controls;
+            if (link->session() != previous && options.speed > 0) {
+                // Keep the simulation timeline intact without replaying the outage at full speed.
+                epoch = Clock::now() - std::chrono::microseconds(
+                    static_cast<std::int64_t>(plane.time_us() / options.speed));
+            }
+        } else
 #endif
             input = demo(plane);
         if (!plane.time_us()) epoch = Clock::now();

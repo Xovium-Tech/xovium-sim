@@ -119,11 +119,26 @@ def wait_ready(child, path, token, timeout):
     raise RuntimeError(f"{detail} did not receive {token}, see {path}".strip())
 
 
+def stop_child(child, timeout=6):
+    if child.poll() is not None:
+        return
+    try:
+        os.killpg(child.pid, signal.SIGTERM)
+        child.wait(timeout=timeout)
+    except sp.TimeoutExpired:
+        os.killpg(child.pid, signal.SIGKILL)
+        child.wait()
+    except ProcessLookupError:
+        child.wait()
+
+
 def launch(args, run, children):
     def spawn(name, command, env=None):
-        with (run / (name + ".log")).open('w') as log:
+        with (run / (name + ".log")).open('a') as log:
             child = sp.Popen(command, cwd=run, stdout=log, stderr=sp.STDOUT, env=env, start_new_session=True)
         children[name] = child
+        if name == 'px4':
+            print(f"PX4 SITL pid={child.pid}", flush=True)
         return child
 
     px4 = px4_startup(run, args) if args.px4 else None
@@ -169,14 +184,38 @@ def launch(args, run, children):
     position_at = None
     next_probe = 10
     confirmed = False
+    restart_at = None
+    retry_delay = .5
+    boot_time = 0.
+    takeoff_interrupted = False
+
+    def restart_px4():
+        nonlocal restart_at, retry_delay, position_at, takeoff_interrupted
+        if restart_at is not None:
+            return
+        # PX4 v1.16 may still be polling its closed socket. Only replace our own child.
+        stop_child(children['px4'], timeout=2)
+        position_at = None
+        if takeoff_at is not None and not confirmed:
+            takeoff_interrupted = True
+            print("PX4 takeoff interrupted. No automatic re-arm or repeat command.", flush=True)
+        restart_at = time.monotonic() + retry_delay
+        print(f"PX4 restarting in {retry_delay:g} s. Physics paused.", flush=True)
+        retry_delay = min(5., 2 * retry_delay)
 
     def px4_command(module, *values):
         if children['px4'].poll() is not None:
-            raise RuntimeError("local PX4 stopped")
+            return None
         with (run / 'commands.log').open('a') as errors:
-            result = sp.run([PX4 / ('bin/px4-' + module), '--instance', str(args.instance), *values],
-                            timeout=10, cwd=run, env=px4[1], text=True, stdout=sp.PIPE, stderr=errors)
+            try:
+                result = sp.run([PX4 / ('bin/px4-' + module), '--instance', str(args.instance), *values],
+                                timeout=10, cwd=run, env=px4[1], text=True, stdout=sp.PIPE, stderr=errors)
+            except sp.TimeoutExpired:
+                restart_px4()
+                return None
             errors.write(result.stdout)
+            if children['px4'].poll() is not None:
+                return None
             return result
 
     with (run / "sim.log").open() as log:
@@ -184,20 +223,35 @@ def launch(args, run, children):
             finished = core.poll() is not None
             for line in log:
                 print(line.rstrip(), flush=True)
+                if px4 and line.startswith('PX4 DISCONNECTED '):
+                    boot_time = int(line.split('time_us=')[1].split()[0]) / 1e6
+                    next_probe = boot_time + 10
+                    if not finished:
+                        restart_px4()
+                if line.startswith('PX4 LOCKSTEP'):
+                    retry_delay = .5
                 if args.takeoff and not confirmed and line.startswith('SIM t='):
                     seconds = float(line.split()[1][2:])
                     last_height = float(line.split()[2].split('=')[1])
+                    if takeoff_interrupted:
+                        # Observe a manually resumed climb, never reissue the command.
+                        confirmed = seconds - takeoff_at >= 15 and last_height >= 10 and 'armed=1' in line
+                        continue
                     if takeoff_at is None and seconds >= next_probe:
                         if position_at is None:
                             data = px4_command('listener', 'vehicle_global_position', '-n', '1')
+                            if data is None:
+                                continue
                             fields = {line.strip() for line in data.stdout.splitlines()}
                             if data.returncode == 0 and {'alt_valid: True', 'lat_lon_valid: True'} <= fields:
                                 position_at = seconds
                             next_probe = seconds + 2
                         elif seconds >= position_at + 2:
-                            px4_command('commander', 'takeoff').check_returncode()
                             takeoff_at = seconds
-                        if seconds > 50 and takeoff_at is None:
+                            command = px4_command('commander', 'takeoff')
+                            if command is not None:
+                                command.check_returncode()
+                        if seconds - boot_time > 50 and takeoff_at is None:
                             raise RuntimeError("PX4 failed to establish a global origin")
                     elif takeoff_at and seconds - takeoff_at >= 15:
                         if last_height < 10 or "armed=1" not in line:
@@ -219,9 +273,16 @@ def launch(args, run, children):
                             raise RuntimeError("Unreal did not capture the requested screenshot")
                         time.sleep(.05)
                 break
-            for name in ('px4', 'view'):
-                if name in children and children[name].poll() is not None:
-                    raise RuntimeError(f"{name} exited, see {run}/{name}.log")
+            if 'view' in children and children['view'].poll() is not None:
+                raise RuntimeError(f"view exited, see {run}/view.log")
+            if px4 and children['px4'].poll() is not None:
+                if restart_at is None:
+                    restart_px4()
+                elif time.monotonic() >= restart_at and core.poll() is None:
+                    work = Path(tempfile.mkdtemp(prefix="px4-restart-", dir=run))
+                    px4 = px4_startup(work, args)
+                    spawn('px4', *px4)
+                    restart_at = None
             time.sleep(.02)
 
 
@@ -236,14 +297,7 @@ def main():
         launch(args, run, children)
     finally:
         for child in reversed(list(children.values())):
-            if child.poll() is None:
-                os.killpg(child.pid, signal.SIGTERM)
-        for child in children.values():
-            try:
-                child.wait(timeout=6)
-            except sp.TimeoutExpired:
-                os.killpg(child.pid, signal.SIGKILL)
-                child.wait()
+            stop_child(child)
 
 
 if __name__ == "__main__":

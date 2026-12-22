@@ -14,6 +14,7 @@
 #include <numbers>
 #include <random>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 namespace xovium {
@@ -23,16 +24,21 @@ using namespace std::chrono_literals;
 void require(int result, const char* message) {
     if (result < 0) throw std::system_error(errno, std::generic_category(), message);
 }
-bool ready(int fd, short events, Clock::time_point deadline) {
+struct Interrupted {};
+struct Disconnected : std::runtime_error { using std::runtime_error::runtime_error; };
+
+bool ready(int fd, short events, Clock::time_point deadline, bool (*interrupted)()) {
     while (Clock::now() < deadline) {
+        if (interrupted()) throw Interrupted{};
         pollfd p{fd, events, 0};
         auto timeout = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now()).count();
-        const int n = ::poll(&p, 1, static_cast<int>(std::max<std::int64_t>(0, timeout)));
+        const int n = ::poll(&p, 1, static_cast<int>(std::clamp<std::int64_t>(timeout, 0, 100)));
         if (n < 0 && errno == EINTR) continue;
         require(n, "PX4 poll");
-        if (n == 0) return false;
+        if (n == 0) continue;
         if (p.revents & events) return true;
-        throw std::runtime_error("PX4 disconnected");
+        if (p.revents & POLLNVAL) throw std::runtime_error("invalid PX4 socket");
+        throw Disconnected("socket hangup");
     }
     return false;
 }
@@ -45,10 +51,12 @@ template<class T> T integer(double x) {
 
 struct Px4::Link {
     int server = -1, fd = -1;
+    bool (*interrupted)();
+    unsigned session = 0;
     mavlink_status_t tx{}, rx{};
     mavlink_message_t parser{};
     std::uint64_t stamp = 1000000;
-    bool started = false;
+    bool started = false, first_packet = true, hold = false;
     std::mt19937 rng{7421};
     std::normal_distribution<double> gaussian{0., 1.};
     std::vector<std::uint8_t> bytes;
@@ -56,6 +64,24 @@ struct Px4::Link {
     ~Link() {
         if (fd >= 0) ::close(fd);
         if (server >= 0) ::close(server);
+    }
+
+    void accept_peer() {
+        while (fd < 0) {
+            if (!ready(server, POLLIN, Clock::now()+1s, interrupted)) continue;
+            fd = ::accept4(server, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
+            if (fd < 0 && (errno == EINTR || errno == ECONNABORTED || errno == EAGAIN)) continue;
+            require(fd, "accept");
+        }
+        const int on = 1;
+        require(::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on), "TCP_NODELAY");
+        // A partial MAVLink frame and the old controller's armed state must not cross connections.
+        tx = {};
+        rx = {};
+        parser = {};
+        started = hold = false;
+        first_packet = true;
+        std::cout << "PX4 CONNECTED session=" << ++session << std::endl;
     }
 
     void send_sensors(const Cessna& aircraft) {
@@ -68,7 +94,7 @@ struct Px4::Link {
             const auto n = mavlink_msg_to_send_buffer(buf, &msg);
             bytes.insert(bytes.end(), buf, buf+n);
         };
-        if (stamp % 1000000 == 0) {
+        if (first_packet || stamp % 1000000 == 0) {
             mavlink_msg_heartbeat_pack_status(1, 200, &tx, &msg, MAV_TYPE_GENERIC,
                 MAV_AUTOPILOT_INVALID, 0, 0, MAV_STATE_ACTIVE);
             append();
@@ -77,7 +103,7 @@ struct Px4::Link {
         const auto alt = integer<int32_t>(m.altitude_m * 1000);
         const auto vn = integer<int16_t>(s.velocity.x()*100), ve = integer<int16_t>(s.velocity.y()*100);
         const auto vd = integer<int16_t>(s.velocity.z()*100);
-        if (stamp % 100000 == 0) {
+        if (first_packet || stamp % 100000 == 0) {
             const double speed = s.velocity.head<2>().norm();
             const auto course = speed < .1 ? 65535 :
                 (int(std::round(std::atan2(s.velocity.y(), s.velocity.x())*18000/std::numbers::pi))+36000)%36000;
@@ -85,7 +111,7 @@ struct Px4::Link {
                 integer<uint16_t>(speed*100), vn, ve, vd, course, 16, 0, 0);
             append();
         }
-        if (stamp % 20000 == 0) {
+        if (first_packet || stamp % 20000 == 0) {
             const auto& q = s.attitude;
             const float att[]{float(q.w()), float(q.x()), float(q.y()), float(q.z())};
             const Vec mg = (m.specific_force + q.conjugate()*Vec(0,0,gravity)) * (1000/gravity);
@@ -108,22 +134,21 @@ struct Px4::Link {
         append();
         auto deadline = Clock::now() + 5s;
         for (size_t offset = 0; offset < bytes.size();) {
-            if (!ready(fd, POLLOUT, deadline)) throw std::runtime_error("PX4 send timed out");
+            if (!ready(fd, POLLOUT, deadline, interrupted)) throw Disconnected("send timeout");
             const auto n = ::send(fd, bytes.data()+offset, bytes.size()-offset, MSG_NOSIGNAL);
             if (n < 0 && (errno == EAGAIN || errno == EINTR)) continue;
-            require(n, "PX4 send");
-            if (!n) throw std::runtime_error("PX4 closed the link");
+            if (n <= 0) throw Disconnected("send failed");
             offset += n;
         }
+        first_packet = false;
     }
 
     bool receive(Clock::time_point deadline, Controls& result) {
-        while (ready(fd, POLLIN, deadline)) {
+        while (ready(fd, POLLIN, deadline, interrupted)) {
             std::uint8_t buffer[4096];
             const auto n = ::recv(fd, buffer, sizeof(buffer), 0);
             if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
-            require(n, "PX4 receive");
-            if (!n) throw std::runtime_error("PX4 closed the link");
+            if (n <= 0) throw Disconnected(n ? "receive failed" : "peer closed");
             bool found = false;
             for (int i = 0; i < n; ++i) {
                 mavlink_message_t msg{};
@@ -132,7 +157,7 @@ struct Px4::Link {
                     msg.msgid != MAVLINK_MSG_ID_HIL_ACTUATOR_CONTROLS) continue;
                 mavlink_hil_actuator_controls_t controls{};
                 mavlink_msg_hil_actuator_controls_decode(&msg, &controls);
-                if (controls.time_usec < stamp) continue;
+                if (controls.time_usec != stamp) continue;
                 if (!(controls.flags & 1)) throw std::runtime_error("PX4 lockstep required");
                 for (int j = 0; j < 4; ++j)
                     if (!std::isfinite(controls.controls[j])) throw std::runtime_error("invalid PX4 control");
@@ -147,44 +172,66 @@ struct Px4::Link {
     }
 };
 
-Px4::Px4(int instance) : link_(std::make_unique<Link>()) {
+Px4::Px4(int instance, bool (*interrupted)()) : link_(std::make_unique<Link>()) {
     auto& l = *link_;
+    l.interrupted = interrupted;
     const int port = 4560 + instance;
     const int on = 1;
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(port);
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    l.server = ::socket(AF_INET, SOCK_STREAM|SOCK_CLOEXEC, 0);
+    l.server = ::socket(AF_INET, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
     require(l.server, "socket");
     require(::setsockopt(l.server, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on), "reuse address");
     require(::bind(l.server, reinterpret_cast<sockaddr*>(&addr), sizeof addr), "bind");
     require(::listen(l.server, 1), "listen");
     std::cout << "LISTENING 127.0.0.1:" << port << std::endl;
-    if (!ready(l.server, POLLIN, Clock::now()+60s)) throw std::runtime_error("PX4 connection timeout");
-    l.fd = ::accept4(l.server, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
-    require(l.fd, "accept");
-    require(::setsockopt(l.fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on), "TCP_NODELAY");
 }
 Px4::~Px4() = default;
+unsigned Px4::session() const { return link_->session; }
 
-Controls Px4::exchange(const Cessna& aircraft) {
+std::optional<Controls> Px4::exchange(const Cessna& aircraft) try {
     auto& l = *link_;
-    const auto startup = Clock::now() + std::chrono::seconds(30);
-    Controls out;
-    do {
-        l.send_sensors(aircraft);
-        const bool got = l.receive(Clock::now() + (l.started ? std::chrono::milliseconds(5000) :
-                                                                std::chrono::milliseconds(4)), out);
-        l.stamp += exchange_us;
-        if (got) {
-            if (!l.started) std::cout << "PX4 LOCKSTEP 250 Hz" << std::endl;
-            l.started = true;
-            return out;
+    while (!l.interrupted()) {
+        if (l.fd < 0) l.accept_peer();
+        const auto startup = Clock::now() + 30s;
+        try {
+            for (;;) {
+                Controls out;
+                l.send_sensors(aircraft);
+                const bool got = l.receive(Clock::now() + (l.started ? 5000ms : 4ms), out);
+                if (!got && l.started) throw Disconnected("actuator timeout");
+                // Advance the HIL clock during startup, never the aircraft or the CSV clock.
+                l.stamp += exchange_us;
+                if (!got) {
+                    if (Clock::now() >= startup) throw Disconnected("bootstrap timeout");
+                    continue;
+                }
+                if (!l.started) {
+                    l.started = true;
+                    l.hold = aircraft.applied().armed && !aircraft.sensors().wheels_on_ground && !out.armed;
+                    if (l.hold) std::cout << "PX4 HOLD airborne, waiting for armed controls" << std::endl;
+                    else std::cout << "PX4 LOCKSTEP 250 Hz" << std::endl;
+                }
+                if (!l.hold) return out;
+                if (out.armed) {
+                    l.hold = false;
+                    std::cout << "PX4 LOCKSTEP 250 Hz" << std::endl;
+                    return out;
+                }
+                std::this_thread::sleep_for(4ms);
+            }
+        } catch (const Disconnected& e) {
+            ::close(l.fd);
+            l.fd = -1;
+            l.stamp += exchange_us;
+            std::cout << "PX4 DISCONNECTED session=" << l.session << " time_us=" << aircraft.time_us()
+                      << " reason=" << e.what() << std::endl;
         }
-        // Advance only the boot clock while PX4 starts its first control task.
-        if (l.started) throw std::runtime_error("PX4 actuator timeout");
-    } while (Clock::now() < startup);
-    throw std::runtime_error("PX4 bootstrap timeout");
+    }
+    return std::nullopt;
+} catch (const Interrupted&) {
+    return std::nullopt;
 }
 }
